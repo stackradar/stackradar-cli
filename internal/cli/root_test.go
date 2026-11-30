@@ -425,7 +425,7 @@ func TestBundleCommandReturnsErrorWhenNoDependencyFilesAreFound(t *testing.T) {
 		t.Fatalf("expected no stdout, got %q", stdout)
 	}
 
-	if !strings.Contains(stderr, "no supported dependency files found") {
+	if !strings.Contains(stderr, "no supported dependency files or GitHub Actions workflows found") {
 		t.Fatalf("expected stderr to contain no dependency files message, got %q", stderr)
 	}
 }
@@ -590,5 +590,105 @@ func writeUploadBundleForCLITest(t *testing.T, path string) {
 
 	if err := os.WriteFile(path, bundle.Bytes, 0o644); err != nil {
 		t.Fatalf("write upload bundle: %v", err)
+	}
+}
+
+func TestBundleCommandListsGitHubActionsReferencesWithoutBundlingWorkflows(t *testing.T) {
+	root := t.TempDir()
+	writeCLIFile(t, root, ".github/workflows/ci.yml", "jobs:\n  build:\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-go@v5\n")
+	writeCLIFile(t, root, ".github/workflows/broken.yaml", "jobs: [\n")
+	writeCLIFile(t, root, "tools/setup/action.yml", "runs:\n  using: composite\n  steps:\n    - uses: actions/cache@v4\n")
+	outputPath := filepath.Join(t.TempDir(), "stackradar-upload.zip")
+
+	stdout, stderr, err := executeForTest(t, "bundle", "--path", root, "--output", outputPath)
+
+	if err != nil {
+		t.Fatalf("expected bundle with only workflows to succeed, got %v", err)
+	}
+
+	if !strings.Contains(stderr, "warning: .github/workflows/broken.yaml: invalid YAML") {
+		t.Fatalf("expected a warning for the broken workflow, got %q", stderr)
+	}
+
+	for _, expected := range []string{
+		"GitHub Actions files (references only, not bundled):",
+		"  - .github/workflows/broken.yaml (parse error)",
+		"  - .github/workflows/ci.yml (2 references)",
+		"  - tools/setup/action.yml (1 reference)",
+		"files: 0",
+	} {
+		if !strings.Contains(stdout, expected) {
+			t.Fatalf("expected bundle output to contain %q, got %q", expected, stdout)
+		}
+	}
+
+	entries := readZipFileEntries(t, outputPath)
+	if len(entries) != 1 {
+		t.Fatalf("bundle entries = %#v, want only the manifest", entries)
+	}
+
+	var manifest struct {
+		SchemaVersion int                                      `json:"schema_version"`
+		Files         []json.RawMessage                        `json:"files"`
+		GitHubActions []upload.BundleManifestGitHubActionsFile `json:"github_actions"`
+	}
+	if err := json.Unmarshal([]byte(entries[upload.BundleManifestPath]), &manifest); err != nil {
+		t.Fatalf("decode manifest: %v", err)
+	}
+	if manifest.SchemaVersion != 2 || manifest.Files == nil || len(manifest.Files) != 0 || len(manifest.GitHubActions) != 3 {
+		t.Fatalf("manifest = %s, want schema 2, files [] and three GitHub Actions entries", entries[upload.BundleManifestPath])
+	}
+	if got := manifest.GitHubActions[1]; got.Path != ".github/workflows/ci.yml" || strings.Join(got.Uses, ",") != "actions/checkout@v4,actions/setup-go@v5" {
+		t.Fatalf("ci.yml entry = %#v", got)
+	}
+}
+
+func TestBundleCommandSkipsGitHubActionsBelowTheRepositoryRoot(t *testing.T) {
+	repositoryRoot := t.TempDir()
+	writeCLIFile(t, repositoryRoot, ".github/workflows/ci.yml", "jobs:\n  build:\n    steps:\n      - uses: actions/checkout@v4\n")
+	writeCLIFile(t, repositoryRoot, "packages/web/package-lock.json", "{\"lockfileVersion\":3}\n")
+	writeCLIFile(t, repositoryRoot, "packages/web/.github/workflows/ci.yml", "jobs: {}\n")
+	writeCLIFile(t, repositoryRoot, "packages/web/action.yml", "runs: {}\n")
+	outputPath := filepath.Join(t.TempDir(), "stackradar-upload.zip")
+
+	stdout, stderr, err := executeForTest(t, "bundle",
+		"--path", filepath.Join(repositoryRoot, "packages", "web"),
+		"--repository-root", repositoryRoot,
+		"--output", outputPath,
+	)
+
+	if err != nil {
+		t.Fatalf("expected scoped bundle to succeed, got %v", err)
+	}
+
+	if stderr != "" {
+		t.Fatalf("expected no stderr, got %q", stderr)
+	}
+
+	if strings.Contains(stdout, "GitHub Actions") {
+		t.Fatalf("expected no GitHub Actions section for a scoped scan, got %q", stdout)
+	}
+
+	manifest := readZipFileEntries(t, outputPath)[upload.BundleManifestPath]
+	if !strings.Contains(manifest, `"schema_version":1`) || strings.Contains(manifest, "github_actions") {
+		t.Fatalf("manifest = %s, want schema 1 without github_actions", manifest)
+	}
+}
+
+func TestBundleCommandOptsOutOfGitHubActionsWithExclude(t *testing.T) {
+	root := t.TempDir()
+	writeCLIFile(t, root, "package.json", "{}\n")
+	writeCLIFile(t, root, ".github/workflows/ci.yml", "jobs:\n  build:\n    steps:\n      - uses: actions/checkout@v4\n")
+	outputPath := filepath.Join(t.TempDir(), "stackradar-upload.zip")
+
+	_, _, err := executeForTest(t, "bundle", "--path", root, "--exclude", ".github/**", "--output", outputPath)
+
+	if err != nil {
+		t.Fatalf("expected bundle to succeed, got %v", err)
+	}
+
+	manifest := readZipFileEntries(t, outputPath)[upload.BundleManifestPath]
+	if !strings.Contains(manifest, `"github_actions":[]`) {
+		t.Fatalf("manifest = %s, want an empty github_actions list", manifest)
 	}
 }

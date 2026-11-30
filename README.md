@@ -98,6 +98,24 @@ Bundles contain:
 Discovery honors repository ignore rules and skips dependency/vendor/build
 directories that should not be uploaded as dependency evidence.
 
+### GitHub Actions
+
+When `--path` is the repository root, `bundle` also reads GitHub Actions
+workflows (`.github/workflows/*.yml` and `*.yaml`) and every `action.yml` or
+`action.yaml`. These files are never added to the bundle. The manifest lists
+only each file's path and the `uses:` values of its jobs and steps, exactly as
+written, for example `actions/checkout@v4`. Nothing else from these files is
+sent.
+
+A file larger than 1 MiB, with invalid YAML, or with more than 1,000 `uses:`
+values is listed without references, and a warning is printed. A `uses:` value
+longer than 1,024 bytes is left out. Discovery reads at most 1,000 workflow and
+action files.
+
+A repository with workflows but no dependency files can still be bundled. To
+leave GitHub Actions out, pass `--exclude '.github/**'` and exclude any other
+directories that hold `action.yml` files.
+
 ## Release Integrity
 
 Every tagged release is built in GitHub Actions from a tag that points to a
