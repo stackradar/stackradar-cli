@@ -14,11 +14,20 @@ import (
 
 const BundleManifestPath = "stackradar-manifest.json"
 
+// Manifest schema versions. Version 2 adds github_actions.
+const (
+	ManifestSchemaVersion1 = 1
+	ManifestSchemaVersion2 = 2
+)
+
 type BundleManifest struct {
 	SchemaVersion int                  `json:"schema_version"`
 	CLI           BundleManifestCLI    `json:"cli"`
 	Git           BundleManifestGit    `json:"git"`
 	Files         []BundleManifestFile `json:"files"`
+	// GitHubActions is nil in schema 1 and omitted. In schema 2 it is never
+	// nil, so an empty list is written as [] rather than dropped.
+	GitHubActions []BundleManifestGitHubActionsFile `json:"github_actions,omitzero"`
 }
 
 type BundleManifestCLI struct {
@@ -38,6 +47,14 @@ type BundleManifestFile struct {
 	Ecosystem string `json:"ecosystem"`
 	SizeBytes int64  `json:"size_bytes"`
 	SHA256    string `json:"sha256"`
+}
+
+// BundleManifestGitHubActionsFile lists the raw uses: values of one workflow
+// or action file, which is not itself in the bundle.
+type BundleManifestGitHubActionsFile struct {
+	Path       string   `json:"path"`
+	Uses       []string `json:"uses"`
+	ParseError bool     `json:"parse_error,omitempty"`
 }
 
 type BundleManifestSummary struct {
@@ -107,7 +124,7 @@ func readManifestSummaryFromBundle(bundle []byte) (BundleManifestSummary, error)
 		if err := json.Unmarshal(contents, &manifest); err != nil {
 			return BundleManifestSummary{}, fmt.Errorf("decode bundle manifest: %w", err)
 		}
-		if manifest.SchemaVersion != 1 {
+		if manifest.SchemaVersion != ManifestSchemaVersion1 && manifest.SchemaVersion != ManifestSchemaVersion2 {
 			return BundleManifestSummary{}, fmt.Errorf("bundle manifest schema version %d is not supported", manifest.SchemaVersion)
 		}
 

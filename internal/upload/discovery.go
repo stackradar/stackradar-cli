@@ -12,17 +12,22 @@ import (
 	"strings"
 )
 
-var ErrNoDependencyFiles = errors.New("no supported dependency files found")
+var ErrNoDependencyFiles = errors.New("no supported dependency files or GitHub Actions workflows found")
 
 type DiscoverOptions struct {
 	Root       string
 	Excludes   []string
 	AllowEmpty bool
+	// GitHubActions also finds workflow and action files under Root, which
+	// must be the repository root.
+	GitHubActions bool
 }
 
 type Discovery struct {
 	Files              []File
+	GitHubActionsFiles []GitHubActionsFile
 	SkippedDirectories []SkippedDirectory
+	Warnings           []string
 }
 
 type File struct {
@@ -163,6 +168,14 @@ func Discover(options DiscoverOptions) (Discovery, error) {
 			return nil
 		}
 
+		if options.GitHubActions {
+			if kind, ok := gitHubActionsFileKind(relativePath); ok {
+				if err := discovery.addGitHubActionsFile(relativePath, kind, entry); err != nil {
+					return err
+				}
+			}
+		}
+
 		_, isNodeVersionFile := nodeVersionFileNames[entry.Name()]
 		ecosystem, supported := supportedFileEcosystems[entry.Name()]
 		if !supported && !isNodeVersionFile {
@@ -202,15 +215,52 @@ func Discover(options DiscoverOptions) (Discovery, error) {
 	sort.Slice(discovery.Files, func(left int, right int) bool {
 		return discovery.Files[left].Path < discovery.Files[right].Path
 	})
+	sort.Slice(discovery.GitHubActionsFiles, func(left int, right int) bool {
+		return discovery.GitHubActionsFiles[left].Path < discovery.GitHubActionsFiles[right].Path
+	})
 	sort.Slice(discovery.SkippedDirectories, func(left int, right int) bool {
 		return discovery.SkippedDirectories[left].Path < discovery.SkippedDirectories[right].Path
 	})
 
-	if len(discovery.Files) == 0 && !options.AllowEmpty {
+	if len(discovery.GitHubActionsFiles) > MaxGitHubActionsFiles {
+		discovery.Warnings = append(discovery.Warnings, fmt.Sprintf(
+			"found %d GitHub Actions files; sending references from the first %d by path",
+			len(discovery.GitHubActionsFiles),
+			MaxGitHubActionsFiles,
+		))
+		discovery.GitHubActionsFiles = discovery.GitHubActionsFiles[:MaxGitHubActionsFiles]
+	}
+
+	if len(discovery.Files) == 0 && len(discovery.GitHubActionsFiles) == 0 && !options.AllowEmpty {
 		return discovery, ErrNoDependencyFiles
 	}
 
 	return discovery, nil
+}
+
+func (discovery *Discovery) addGitHubActionsFile(relativePath string, kind GitHubActionsFileKind, entry fs.DirEntry) error {
+	if !entry.Type().IsRegular() {
+		return nil
+	}
+
+	if !isUploadableManifestPath(relativePath) {
+		discovery.Warnings = append(discovery.Warnings, fmt.Sprintf("skipping GitHub Actions file %q: the path cannot be uploaded", relativePath))
+
+		return nil
+	}
+
+	info, err := entry.Info()
+	if err != nil {
+		return err
+	}
+
+	discovery.GitHubActionsFiles = append(discovery.GitHubActionsFiles, GitHubActionsFile{
+		Path:      relativePath,
+		Kind:      kind,
+		SizeBytes: info.Size(),
+	})
+
+	return nil
 }
 
 // filesBesideNPMProjects keeps the candidates whose directory holds an npm

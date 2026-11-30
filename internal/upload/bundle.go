@@ -21,6 +21,9 @@ type Bundle struct {
 	SHA256    string
 	Files     []File
 	Manifest  BundleManifest
+	// Warnings describe GitHub Actions files or references left out of the
+	// manifest, or sent without references.
+	Warnings []string
 }
 
 var zipModifiedTime = time.Date(1980, time.January, 1, 0, 0, 0, 0, time.UTC)
@@ -29,8 +32,12 @@ type BuildBundleOptions struct {
 	Root           string
 	RepositoryRoot string
 	Files          []File
-	ClientName     string
-	ClientVersion  string
+	// GitHubActions writes manifest schema 2 with the uses: references of
+	// GitHubActionsFiles. It requires Root to be the repository root.
+	GitHubActions      bool
+	GitHubActionsFiles []GitHubActionsFile
+	ClientName         string
+	ClientVersion      string
 }
 
 func BuildBundle(root string, files []File) (Bundle, error) {
@@ -98,13 +105,23 @@ func BuildBundleWithOptions(options BuildBundleOptions) (Bundle, error) {
 	}
 
 	manifest := BundleManifest{
-		SchemaVersion: 1,
+		SchemaVersion: ManifestSchemaVersion1,
 		CLI: BundleManifestCLI{
 			Name:    clientName,
 			Version: clientVersion,
 		},
 		Git:   discoverGitContext(repositoryRoot),
 		Files: manifestFiles,
+	}
+
+	var warnings []string
+	if options.GitHubActions {
+		if pathPrefix != "" {
+			return Bundle{}, fmt.Errorf("GitHub Actions references need the bundle path %q to be the repository root %q", root, repositoryRoot)
+		}
+
+		manifest.SchemaVersion = ManifestSchemaVersion2
+		manifest.GitHubActions, warnings = gitHubActionsManifest(root, options.GitHubActionsFiles)
 	}
 	manifestBytes, err := json.Marshal(manifest)
 	if err != nil {
@@ -148,7 +165,71 @@ func BuildBundleWithOptions(options BuildBundleOptions) (Bundle, error) {
 		SHA256:    hex.EncodeToString(sum[:]),
 		Files:     canonicalFiles,
 		Manifest:  manifest,
+		Warnings:  warnings,
 	}, nil
+}
+
+// gitHubActionsManifest extracts the uses: references of files, sorted by
+// path. The result is never nil, so it is written as [] when empty.
+func gitHubActionsManifest(root string, files []GitHubActionsFile) ([]BundleManifestGitHubActionsFile, []string) {
+	sortedFiles := append([]GitHubActionsFile(nil), files...)
+	sort.Slice(sortedFiles, func(left int, right int) bool {
+		return sortedFiles[left].Path < sortedFiles[right].Path
+	})
+
+	entries := make([]BundleManifestGitHubActionsFile, 0, len(sortedFiles))
+	var warnings []string
+	seen := make(map[string]struct{}, len(sortedFiles))
+
+	for _, file := range sortedFiles {
+		if _, duplicate := seen[file.Path]; duplicate {
+			continue
+		}
+		seen[file.Path] = struct{}{}
+
+		kind, isActionsFile := gitHubActionsFileKind(file.Path)
+		if !isActionsFile || !isUploadableManifestPath(file.Path) {
+			warnings = append(warnings, fmt.Sprintf("skipping GitHub Actions file %q: the path cannot be uploaded", file.Path))
+
+			continue
+		}
+		file.Kind = kind
+
+		if len(entries) == MaxGitHubActionsFiles {
+			warnings = append(warnings, fmt.Sprintf("more than %d GitHub Actions files; leaving out %s and later paths", MaxGitHubActionsFiles, file.Path))
+
+			break
+		}
+
+		extraction := extractGitHubActionsFile(root, file)
+		warnings = append(warnings, extraction.Warnings...)
+		entries = append(entries, BundleManifestGitHubActionsFile{
+			Path:       file.Path,
+			Uses:       extraction.Uses,
+			ParseError: extraction.ParseError,
+		})
+	}
+
+	return entries, warnings
+}
+
+// IsRepositoryRoot reports whether root is the repository root, so that
+// GitHub Actions workflows under root/.github/workflows are the repository's.
+// An empty repositoryRoot means root.
+func IsRepositoryRoot(root string, repositoryRoot string) (bool, error) {
+	if root == "" {
+		root = "."
+	}
+	if repositoryRoot == "" {
+		repositoryRoot = root
+	}
+
+	prefix, err := repositoryPathPrefix(root, repositoryRoot)
+	if err != nil {
+		return false, err
+	}
+
+	return prefix == "", nil
 }
 
 func repositoryPathPrefix(root string, repositoryRoot string) (string, error) {
