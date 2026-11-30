@@ -1,6 +1,8 @@
 package upload
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -149,16 +151,16 @@ func readGitHubActionsFile(root string, relativePath string) ([]byte, error) {
 func extractGitHubActionsUses(relativePath string, kind GitHubActionsFileKind, contents []byte) gitHubActionsExtraction {
 	result := gitHubActionsExtraction{Uses: []string{}}
 
-	var document yaml.Node
-	if err := yaml.Unmarshal(contents, &document); err != nil {
+	document, err := decodeFirstYAMLDocument(contents)
+	if err != nil {
 		result.ParseError = true
 		result.Warnings = append(result.Warnings, fmt.Sprintf("%s: invalid YAML (%v); sending it without references", relativePath, err))
 
 		return result
 	}
 
-	collector := usesCollector{path: relativePath, budget: maxGitHubActionsNodeVisits}
-	root := &document
+	collector := usesCollector{budget: maxGitHubActionsNodeVisits}
+	root := document
 	if root.Kind == yaml.DocumentNode && len(root.Content) > 0 {
 		root = root.Content[0]
 	}
@@ -170,7 +172,10 @@ func extractGitHubActionsUses(relativePath string, kind GitHubActionsFileKind, c
 		collector.collectSteps(collector.mappingValue(collector.mappingValue(root, "runs"), "steps"))
 	}
 
-	result.Warnings = collector.warnings
+	if collector.dropped > 0 {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("%s: dropping %d uses: values longer than %d bytes", relativePath, collector.dropped, MaxGitHubActionsUsesBytes))
+	}
+
 	if collector.overBudget {
 		result.ParseError = true
 		result.Warnings = append(result.Warnings, fmt.Sprintf("%s: too many repeated aliases to read; sending it without references", relativePath))
@@ -190,10 +195,35 @@ func extractGitHubActionsUses(relativePath string, kind GitHubActionsFileKind, c
 	return result
 }
 
+// decodeFirstYAMLDocument returns the first document of contents, which is
+// all GitHub reads, and fails when any later document is invalid.
+func decodeFirstYAMLDocument(contents []byte) (*yaml.Node, error) {
+	decoder := yaml.NewDecoder(bytes.NewReader(contents))
+
+	var document yaml.Node
+	if err := decoder.Decode(&document); err != nil {
+		if errors.Is(err, io.EOF) {
+			return &document, nil
+		}
+
+		return nil, err
+	}
+
+	for {
+		var next yaml.Node
+		if err := decoder.Decode(&next); err != nil {
+			if errors.Is(err, io.EOF) {
+				return &document, nil
+			}
+
+			return nil, err
+		}
+	}
+}
+
 type usesCollector struct {
-	path       string
 	uses       []string
-	warnings   []string
+	dropped    int
 	tooMany    bool
 	budget     int
 	overBudget bool
@@ -261,7 +291,7 @@ func (collector *usesCollector) add(node *yaml.Node) {
 	}
 
 	if len(node.Value) > MaxGitHubActionsUsesBytes {
-		collector.warnings = append(collector.warnings, fmt.Sprintf("%s:%d: uses: value longer than %d bytes; dropping it", collector.path, node.Line, MaxGitHubActionsUsesBytes))
+		collector.dropped++
 
 		return
 	}
