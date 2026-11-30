@@ -169,10 +169,9 @@ func Discover(options DiscoverOptions) (Discovery, error) {
 		}
 
 		if options.GitHubActions {
+			// A workflow or action file is never also bundled as a dependency file.
 			if kind, ok := gitHubActionsFileKind(relativePath); ok {
-				if err := discovery.addGitHubActionsFile(relativePath, kind, entry); err != nil {
-					return err
-				}
+				return discovery.addGitHubActionsFile(relativePath, kind, entry)
 			}
 		}
 

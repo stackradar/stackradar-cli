@@ -4,22 +4,24 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
 )
 
 // Limits on GitHub Actions references, matching what the upload API accepts.
 const (
-	MaxGitHubActionsFiles        = 1000
-	MaxGitHubActionsFileBytes    = 1 << 20
-	MaxGitHubActionsUsesPerFile  = 1000
-	MaxGitHubActionsUsesBytes    = 1024
-	maxGitHubActionsPathLength   = 4096
-	gitHubActionsWorkflowsPrefix = ".github/workflows/"
+	MaxGitHubActionsFiles       = 1000
+	MaxGitHubActionsFileBytes   = 1 << 20
+	MaxGitHubActionsUsesPerFile = 1000
+	MaxGitHubActionsUsesBytes   = 1024
+	maxGitHubActionsPathLength  = 4096
+	// maxGitHubActionsNodeVisits bounds the walk when aliases repeat large
+	// lists; a 1 MiB file without aliases stays far below it.
+	maxGitHubActionsNodeVisits = 1 << 22
 )
 
 // GitHubActionsFileKind says which keys of a GitHub Actions file hold uses:
@@ -41,32 +43,30 @@ type GitHubActionsFile struct {
 	SizeBytes int64
 }
 
-var driveLetterPrefix = regexp.MustCompile(`^[A-Za-z]:`)
+var (
+	driveLetterPrefix   = regexp.MustCompile(`^[A-Za-z]:`)
+	workflowPathPattern = regexp.MustCompile(`^\.github/workflows/[^/]+\.ya?ml$`)
+	actionPathPattern   = regexp.MustCompile(`(^|/)action\.ya?ml$`)
+)
 
 // gitHubActionsFileKind returns the kind of the file at relativePath, which
 // is relative to the repository root and uses forward slashes.
 func gitHubActionsFileKind(relativePath string) (GitHubActionsFileKind, bool) {
-	if isYAMLFileName(relativePath) && strings.HasPrefix(relativePath, gitHubActionsWorkflowsPrefix) &&
-		!strings.Contains(strings.TrimPrefix(relativePath, gitHubActionsWorkflowsPrefix), "/") {
+	if workflowPathPattern.MatchString(relativePath) {
 		return GitHubActionsWorkflow, true
 	}
 
-	switch path.Base(relativePath) {
-	case "action.yml", "action.yaml":
+	if actionPathPattern.MatchString(relativePath) {
 		return GitHubActionsAction, true
 	}
 
 	return "", false
 }
 
-func isYAMLFileName(name string) bool {
-	return strings.HasSuffix(name, ".yml") || strings.HasSuffix(name, ".yaml")
-}
-
 // isUploadableManifestPath reports whether the upload API accepts relativePath
 // as a manifest path.
 func isUploadableManifestPath(relativePath string) bool {
-	if relativePath == "" || len(relativePath) > maxGitHubActionsPathLength {
+	if relativePath == "" || len(relativePath) > maxGitHubActionsPathLength || !utf8.ValidString(relativePath) {
 		return false
 	}
 
@@ -157,7 +157,7 @@ func extractGitHubActionsUses(relativePath string, kind GitHubActionsFileKind, c
 		return result
 	}
 
-	collector := usesCollector{path: relativePath}
+	collector := usesCollector{path: relativePath, budget: maxGitHubActionsNodeVisits}
 	root := &document
 	if root.Kind == yaml.DocumentNode && len(root.Content) > 0 {
 		root = root.Content[0]
@@ -167,10 +167,17 @@ func extractGitHubActionsUses(relativePath string, kind GitHubActionsFileKind, c
 	case GitHubActionsWorkflow:
 		collector.collectWorkflow(root)
 	case GitHubActionsAction:
-		collector.collectSteps(mappingValue(mappingValue(root, "runs"), "steps"))
+		collector.collectSteps(collector.mappingValue(collector.mappingValue(root, "runs"), "steps"))
 	}
 
 	result.Warnings = collector.warnings
+	if collector.overBudget {
+		result.ParseError = true
+		result.Warnings = append(result.Warnings, fmt.Sprintf("%s: too many repeated aliases to read; sending it without references", relativePath))
+
+		return result
+	}
+
 	if collector.tooMany {
 		result.ParseError = true
 		result.Warnings = append(result.Warnings, fmt.Sprintf("%s: more than %d uses: references; sending it without references", relativePath, MaxGitHubActionsUsesPerFile))
@@ -184,25 +191,43 @@ func extractGitHubActionsUses(relativePath string, kind GitHubActionsFileKind, c
 }
 
 type usesCollector struct {
-	path     string
-	uses     []string
-	warnings []string
-	tooMany  bool
+	path       string
+	uses       []string
+	warnings   []string
+	tooMany    bool
+	budget     int
+	overBudget bool
+}
+
+// done reports whether the walk must stop, and spends one node visit.
+func (collector *usesCollector) done() bool {
+	if collector.tooMany || collector.overBudget {
+		return true
+	}
+
+	collector.budget--
+	if collector.budget < 0 {
+		collector.overBudget = true
+
+		return true
+	}
+
+	return false
 }
 
 func (collector *usesCollector) collectWorkflow(root *yaml.Node) {
-	jobs := mappingValue(root, "jobs")
+	jobs := collector.mappingValue(root, "jobs")
 	if jobs == nil {
 		return
 	}
 
-	for index := 1; index < len(jobs.Content) && !collector.tooMany; index += 2 {
+	for index := 1; index < len(jobs.Content) && !collector.done(); index += 2 {
 		job := resolveAlias(jobs.Content[index])
 		if job == nil || job.Kind != yaml.MappingNode {
 			continue
 		}
 
-		for keyIndex := 0; keyIndex+1 < len(job.Content) && !collector.tooMany; keyIndex += 2 {
+		for keyIndex := 0; keyIndex+1 < len(job.Content) && !collector.done(); keyIndex += 2 {
 			switch job.Content[keyIndex].Value {
 			case "uses":
 				collector.add(job.Content[keyIndex+1])
@@ -219,11 +244,11 @@ func (collector *usesCollector) collectSteps(steps *yaml.Node) {
 	}
 
 	for _, step := range steps.Content {
-		if collector.tooMany {
+		if collector.done() {
 			return
 		}
 
-		if uses := mappingValue(resolveAlias(step), "uses"); uses != nil {
+		if uses := collector.mappingValue(resolveAlias(step), "uses"); uses != nil {
 			collector.add(uses)
 		}
 	}
@@ -252,13 +277,13 @@ func (collector *usesCollector) add(node *yaml.Node) {
 
 // mappingValue returns the value of key in a mapping node, following aliases,
 // or nil when node is not a mapping or has no such key.
-func mappingValue(node *yaml.Node, key string) *yaml.Node {
+func (collector *usesCollector) mappingValue(node *yaml.Node, key string) *yaml.Node {
 	node = resolveAlias(node)
 	if node == nil || node.Kind != yaml.MappingNode {
 		return nil
 	}
 
-	for index := 0; index+1 < len(node.Content); index += 2 {
+	for index := 0; index+1 < len(node.Content) && !collector.done(); index += 2 {
 		if node.Content[index].Kind == yaml.ScalarNode && node.Content[index].Value == key {
 			return resolveAlias(node.Content[index+1])
 		}

@@ -71,6 +71,14 @@ func BuildBundleWithOptions(options BuildBundleOptions) (Bundle, error) {
 		return Bundle{}, err
 	}
 
+	if options.GitHubActions {
+		for _, file := range options.Files {
+			if _, isActionsFile := gitHubActionsFileKind(file.Path); isActionsFile {
+				return Bundle{}, fmt.Errorf("refusing to bundle GitHub Actions file %q", file.Path)
+			}
+		}
+	}
+
 	sortedFiles := append([]File(nil), options.Files...)
 	sort.Slice(sortedFiles, func(left int, right int) bool {
 		return sortedFiles[left].Path < sortedFiles[right].Path

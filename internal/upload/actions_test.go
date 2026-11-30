@@ -216,6 +216,24 @@ runs:
 	}
 }
 
+func TestExtractGitHubActionsUsesStopsOnRepeatedAliases(t *testing.T) {
+	var contents strings.Builder
+	contents.WriteString("x-steps: &steps\n")
+	for range 4000 {
+		contents.WriteString("  - {}\n")
+	}
+	contents.WriteString("jobs:\n")
+	for index := range 2000 {
+		fmt.Fprintf(&contents, "  j%d: {steps: *steps}\n", index)
+	}
+
+	got := extractGitHubActionsUses("file.yml", GitHubActionsWorkflow, []byte(contents.String()))
+
+	if !got.ParseError || len(got.Uses) != 0 || len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "aliases") {
+		t.Fatalf("got parse error %v, %d uses, warnings %#v; want a parse error for repeated aliases", got.ParseError, len(got.Uses), got.Warnings)
+	}
+}
+
 func TestExtractGitHubActionsUsesAtThePerFileLimit(t *testing.T) {
 	contents := "jobs:\n  build:\n    steps:\n" + strings.Repeat("      - uses: actions/checkout@v4\n", MaxGitHubActionsUsesPerFile)
 
@@ -259,6 +277,10 @@ func TestGitHubActionsFileKind(t *testing.T) {
 		".github/actions/setup/action.yml": GitHubActionsAction,
 		"pkg/.github/workflows/action.yml": GitHubActionsAction,
 		".github/workflows/sub/x.yml":      "",
+		".github/workflows/.yml":           "",
+		".github/workflows/.yaml":          "",
+		".github/workflows/ci.YML":         "",
+		"Action.yml":                       "",
 		".github/workflows/README.md":      "",
 		"pkg/.github/workflows/ci.yml":     "",
 		".github/dependabot.yml":           "",
@@ -343,6 +365,38 @@ func TestDiscoverFindsGitHubActionsFiles(t *testing.T) {
 	}
 	if !reflect.DeepEqual(paths(discovery.Files), []string{"package.json"}) {
 		t.Fatalf("dependency files = %#v, want only package.json", paths(discovery.Files))
+	}
+}
+
+func TestDiscoverNeverBundlesAWorkflowAsADependencyFile(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, root, "package.json", "{}")
+	writeTestFile(t, root, ".github/workflows/pnpm-lock.yaml", "lockfileVersion: '9'\n")
+
+	discovery, err := Discover(DiscoverOptions{Root: root, GitHubActions: true})
+	if err != nil {
+		t.Fatalf("discover: %v", err)
+	}
+
+	if !reflect.DeepEqual(paths(discovery.Files), []string{"package.json"}) {
+		t.Fatalf("dependency files = %#v, want only package.json", paths(discovery.Files))
+	}
+	if len(discovery.GitHubActionsFiles) != 1 || discovery.GitHubActionsFiles[0].Path != ".github/workflows/pnpm-lock.yaml" {
+		t.Fatalf("GitHub Actions files = %#v", discovery.GitHubActionsFiles)
+	}
+}
+
+func TestBuildBundleRefusesGitHubActionsFilesAsDependencyFiles(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, root, "action.yml", "runs: {}\n")
+
+	_, err := BuildBundleWithOptions(BuildBundleOptions{
+		Root:          root,
+		Files:         []File{{Path: "action.yml", Ecosystem: "npm"}},
+		GitHubActions: true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "refusing to bundle GitHub Actions file") {
+		t.Fatalf("err = %v, want a refusal", err)
 	}
 }
 
@@ -611,6 +665,17 @@ func TestReadManifestSummaryAcceptsSchemaOneAndTwo(t *testing.T) {
 		}
 		if err != nil || summary.SchemaVersion != test.version {
 			t.Errorf("schema %d: summary = %#v, err = %v", test.version, summary, err)
+		}
+	}
+}
+
+func TestReadManifestSummaryRejectsSchemaTwoWithoutGitHubActions(t *testing.T) {
+	for _, manifest := range []string{
+		`{"schema_version":2,"cli":{},"git":{},"files":[]}`,
+		`{"schema_version":2,"cli":{},"git":{},"files":[],"github_actions":null}`,
+	} {
+		if _, err := readManifestSummaryFromBundle(zipWithManifest(t, manifest)); err == nil {
+			t.Errorf("manifest %s: expected an error", manifest)
 		}
 	}
 }

@@ -127,6 +127,9 @@ func readManifestSummaryFromBundle(bundle []byte) (BundleManifestSummary, error)
 		if manifest.SchemaVersion != ManifestSchemaVersion1 && manifest.SchemaVersion != ManifestSchemaVersion2 {
 			return BundleManifestSummary{}, fmt.Errorf("bundle manifest schema version %d is not supported", manifest.SchemaVersion)
 		}
+		if manifest.SchemaVersion == ManifestSchemaVersion2 && manifest.GitHubActions == nil {
+			return BundleManifestSummary{}, fmt.Errorf("bundle manifest schema version 2 needs a github_actions list")
+		}
 
 		sum := sha256.Sum256(contents)
 
