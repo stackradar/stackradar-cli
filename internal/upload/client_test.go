@@ -401,6 +401,51 @@ func TestInspectBundleRejectsMissingManifest(t *testing.T) {
 	}
 }
 
+func TestInspectBundleChecksTheManifestSize(t *testing.T) {
+	manifest := `{"schema_version":1,"git":{},"files":[]}`
+	for _, size := range []int{MaxManifestBytes, MaxManifestBytes + 1} {
+		padded := manifest + strings.Repeat(" ", size-len(manifest)-1) + "\n"
+		bundlePath := filepath.Join(t.TempDir(), "stackradar.zip")
+		if err := os.WriteFile(bundlePath, zipWithManifest(t, padded), 0o644); err != nil {
+			t.Fatalf("write bundle: %v", err)
+		}
+
+		_, err := InspectBundle(bundlePath)
+
+		if size <= MaxManifestBytes && err != nil {
+			t.Fatalf("manifest of %d bytes: expected inspect bundle to succeed, got %v", size, err)
+		}
+		if size > MaxManifestBytes && (err == nil || !strings.Contains(err.Error(), "-byte limit")) {
+			t.Fatalf("manifest of %d bytes: err = %v, want the size limit error", size, err)
+		}
+	}
+}
+
+func TestUploadBundleRefusesAnOversizedManifestBeforeAnyRequest(t *testing.T) {
+	manifest := `{"schema_version":1,"git":{},"files":[]}`
+	padded := manifest + strings.Repeat(" ", MaxManifestBytes-len(manifest)) + "\n"
+	bundlePath := filepath.Join(t.TempDir(), "stackradar.zip")
+	if err := os.WriteFile(bundlePath, zipWithManifest(t, padded), 0o644); err != nil {
+		t.Fatalf("write bundle: %v", err)
+	}
+
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		requests++
+		writer.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+
+	_, err := UploadBundle(UploadOptions{APIURL: server.URL, Token: "secret-token", BundlePath: bundlePath})
+
+	if err == nil || !strings.Contains(err.Error(), "-byte limit") {
+		t.Fatalf("err = %v, want the size limit error", err)
+	}
+	if requests != 0 {
+		t.Fatalf("requests = %d, want none", requests)
+	}
+}
+
 func assertRequestMethod(t *testing.T, request *http.Request, method string) {
 	t.Helper()
 
