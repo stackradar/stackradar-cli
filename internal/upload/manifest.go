@@ -14,6 +14,10 @@ import (
 
 const BundleManifestPath = "stackradar-manifest.json"
 
+// MaxManifestBytes is the largest manifest, trailing newline included, that
+// the upload API accepts.
+const MaxManifestBytes = 4 << 20
+
 // Manifest schema versions. Version 2 adds github_actions.
 const (
 	ManifestSchemaVersion1 = 1
