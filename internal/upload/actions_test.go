@@ -655,6 +655,223 @@ func TestBuildBundleSkipsGitHubActionsPathsTheServerRejects(t *testing.T) {
 	}
 }
 
+func TestBuildBundleKeepsGitHubActionsReferencesWithinTheTotal(t *testing.T) {
+	root := t.TempDir()
+	for index := range MaxGitHubActionsUses / MaxGitHubActionsUsesPerFile {
+		writeTestFile(t, root, fmt.Sprintf(".github/workflows/%02d.yml", index), workflowWithUses(MaxGitHubActionsUsesPerFile, "actions/checkout@v4"))
+	}
+
+	bundle := buildGitHubActionsBundle(t, root)
+
+	if len(bundle.Warnings) != 0 {
+		t.Fatalf("warnings = %#v, want none at exactly %d references", bundle.Warnings, MaxGitHubActionsUses)
+	}
+	total := 0
+	for _, entry := range bundle.Manifest.GitHubActions {
+		if entry.ParseError {
+			t.Fatalf("entry %s has parse_error, want every file read", entry.Path)
+		}
+		total += len(entry.Uses)
+	}
+	if total != MaxGitHubActionsUses {
+		t.Fatalf("references = %d, want %d", total, MaxGitHubActionsUses)
+	}
+}
+
+func TestBuildBundleSendsFilesPastTheReferenceTotalWithoutReferences(t *testing.T) {
+	root := t.TempDir()
+	for index := range 10 {
+		writeTestFile(t, root, fmt.Sprintf(".github/workflows/%02d.yml", index), workflowWithUses(999, "actions/checkout@v4"))
+	}
+	writeTestFile(t, root, ".github/workflows/10.yml", workflowWithUses(11, "actions/checkout@v4"))
+	writeTestFile(t, root, ".github/workflows/11.yml", workflowWithUses(1, "actions/checkout@v4"))
+
+	bundle := buildGitHubActionsBundle(t, root)
+
+	entries := bundle.Manifest.GitHubActions
+	if len(entries) != 12 {
+		t.Fatalf("github_actions = %d entries, want 12", len(entries))
+	}
+	for _, entry := range entries[:10] {
+		if entry.ParseError || len(entry.Uses) != 999 {
+			t.Fatalf("entry %s = %d references, parse_error %t; want 999 and false", entry.Path, len(entry.Uses), entry.ParseError)
+		}
+	}
+	for _, entry := range entries[10:] {
+		if !entry.ParseError || entry.Uses == nil || len(entry.Uses) != 0 {
+			t.Fatalf("entry %s = %#v, want no references and parse_error", entry.Path, entry.Uses)
+		}
+	}
+
+	wantWarning := fmt.Sprintf("more than %d GitHub Actions references; sending .github/workflows/10.yml and later files without references", MaxGitHubActionsUses)
+	if !reflect.DeepEqual(bundle.Warnings, []string{wantWarning}) {
+		t.Fatalf("warnings = %#v, want %q", bundle.Warnings, wantWarning)
+	}
+
+	written := readZipEntries(t, bundle.Bytes)[BundleManifestPath]
+	if !strings.Contains(written, `{"path":".github/workflows/11.yml","uses":[],"parse_error":true}`) {
+		t.Fatal("written manifest does not list 11.yml without references")
+	}
+}
+
+func TestBuildBundleSendsGitHubActionsWithoutReferencesWhenTheManifestIsTooLarge(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, root, "package.json", "{}\n")
+	longUses := "actions/checkout@" + strings.Repeat("a", MaxGitHubActionsUsesBytes-len("actions/checkout@"))
+	for index := range 10 {
+		writeTestFile(t, root, fmt.Sprintf(".github/workflows/%02d.yml", index), workflowWithUses(500, longUses))
+	}
+	writeTestFile(t, root, ".github/workflows/empty.yml", "jobs: {}\n")
+
+	bundle, err := BuildBundleWithOptions(BuildBundleOptions{
+		Root:               root,
+		Files:              []File{{Path: "package.json", Ecosystem: "npm"}},
+		GitHubActions:      true,
+		GitHubActionsFiles: gitHubActionsFilesIn(t, root),
+	})
+	if err != nil {
+		t.Fatalf("build bundle: %v", err)
+	}
+
+	written := readZipEntries(t, bundle.Bytes)[BundleManifestPath]
+	if len(written) > MaxManifestBytes {
+		t.Fatalf("manifest = %d bytes, want at most %d", len(written), MaxManifestBytes)
+	}
+
+	var manifest BundleManifest
+	if err := json.Unmarshal([]byte(written), &manifest); err != nil {
+		t.Fatalf("decode manifest: %v", err)
+	}
+	if manifest.SchemaVersion != ManifestSchemaVersion2 || len(manifest.Files) != 1 {
+		t.Fatalf("manifest = schema %d with %d files, want schema 2 with package.json", manifest.SchemaVersion, len(manifest.Files))
+	}
+	if len(manifest.GitHubActions) != 11 {
+		t.Fatalf("github_actions = %d entries, want 11", len(manifest.GitHubActions))
+	}
+	for _, entry := range manifest.GitHubActions[:10] {
+		if !entry.ParseError || len(entry.Uses) != 0 {
+			t.Fatalf("entry %s = %d references, parse_error %t; want none and true", entry.Path, len(entry.Uses), entry.ParseError)
+		}
+	}
+	if empty := manifest.GitHubActions[10]; empty.Path != ".github/workflows/empty.yml" || empty.ParseError {
+		t.Fatalf("entry %#v, want empty.yml without parse_error", empty)
+	}
+	if !reflect.DeepEqual(bundle.Manifest, manifest) {
+		t.Fatal("bundle.Manifest differs from the written manifest")
+	}
+
+	wantWarning := fmt.Sprintf("bundle manifest is larger than %d bytes; sending every GitHub Actions file without references", MaxManifestBytes)
+	if !reflect.DeepEqual(bundle.Warnings, []string{wantWarning}) {
+		t.Fatalf("warnings = %#v, want %q", bundle.Warnings, wantWarning)
+	}
+}
+
+func TestMarshalManifestAcceptsExactlyTheLimit(t *testing.T) {
+	manifest := manifestOfSize(t, MaxManifestBytes)
+
+	encoded, written, warnings, err := marshalManifest(manifest)
+	if err != nil {
+		t.Fatalf("marshal manifest: %v", err)
+	}
+	if len(written) != MaxManifestBytes || len(warnings) != 0 || !reflect.DeepEqual(encoded, manifest) {
+		t.Fatalf("manifest = %d bytes with warnings %#v, want %d bytes unchanged", len(written), warnings, MaxManifestBytes)
+	}
+}
+
+func TestMarshalManifestFailsWhenTheManifestIsStillTooLarge(t *testing.T) {
+	for _, gitHubActions := range []bool{false, true} {
+		manifest := manifestOfSize(t, MaxManifestBytes+1)
+		if gitHubActions {
+			manifest.SchemaVersion = ManifestSchemaVersion2
+			manifest.GitHubActions = []BundleManifestGitHubActionsFile{{Path: ".github/workflows/ci.yml", Uses: []string{"actions/checkout@v4"}}}
+		}
+
+		_, written, _, err := marshalManifest(manifest)
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("larger than the %d-byte limit", MaxManifestBytes)) {
+			t.Fatalf("github actions %t: err = %v, want the size limit error", gitHubActions, err)
+		}
+		if written != nil {
+			t.Fatalf("github actions %t: wrote %d bytes, want none", gitHubActions, len(written))
+		}
+	}
+}
+
+func TestBuildBundleFailsWhenTheManifestIsTooLarge(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, root, "package.json", "{}\n")
+	// An ecosystem name this long never comes from discovery; it stands in for
+	// a files list too long to build on disk.
+	files := []File{{Path: "package.json", Ecosystem: strings.Repeat("x", MaxManifestBytes)}}
+
+	bundle, err := BuildBundleWithOptions(BuildBundleOptions{Root: root, Files: files})
+	if err == nil || !strings.Contains(err.Error(), "-byte limit") {
+		t.Fatalf("err = %v, want the size limit error", err)
+	}
+	if bundle.Bytes != nil {
+		t.Fatal("expected no bundle when the manifest is too large")
+	}
+}
+
+// manifestOfSize returns a schema 1 manifest that encodes to exactly size
+// bytes, trailing newline included.
+func manifestOfSize(t *testing.T, size int) BundleManifest {
+	t.Helper()
+
+	manifest := BundleManifest{
+		SchemaVersion: ManifestSchemaVersion1,
+		CLI:           BundleManifestCLI{Name: "stackradar-cli", Version: "dev"},
+		Files:         []BundleManifestFile{{Path: "package.json", Ecosystem: "npm", SHA256: strings.Repeat("0", 64)}},
+	}
+	base, err := encodeManifest(manifest)
+	if err != nil {
+		t.Fatalf("encode manifest: %v", err)
+	}
+	manifest.Files[0].Path = strings.Repeat("a", size-len(base)) + manifest.Files[0].Path
+
+	encoded, err := encodeManifest(manifest)
+	if err != nil || len(encoded) != size {
+		t.Fatalf("manifest = %d bytes (%v), want %d", len(encoded), err, size)
+	}
+
+	return manifest
+}
+
+func workflowWithUses(count int, uses string) string {
+	var builder strings.Builder
+	builder.WriteString("jobs:\n  build:\n    steps:\n")
+	for range count {
+		builder.WriteString("      - uses: " + uses + "\n")
+	}
+
+	return builder.String()
+}
+
+func gitHubActionsFilesIn(t *testing.T, root string) []GitHubActionsFile {
+	t.Helper()
+
+	discovery, err := Discover(DiscoverOptions{Root: root, GitHubActions: true, AllowEmpty: true})
+	if err != nil {
+		t.Fatalf("discover: %v", err)
+	}
+
+	return discovery.GitHubActionsFiles
+}
+
+func buildGitHubActionsBundle(t *testing.T, root string) Bundle {
+	t.Helper()
+
+	bundle, err := BuildBundleWithOptions(BuildBundleOptions{
+		Root:               root,
+		GitHubActions:      true,
+		GitHubActionsFiles: gitHubActionsFilesIn(t, root),
+	})
+	if err != nil {
+		t.Fatalf("build bundle: %v", err)
+	}
+
+	return bundle
+}
+
 func TestIsRepositoryRoot(t *testing.T) {
 	repositoryRoot := t.TempDir()
 

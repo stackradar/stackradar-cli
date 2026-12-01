@@ -14,6 +14,10 @@ import (
 
 const BundleManifestPath = "stackradar-manifest.json"
 
+// MaxManifestBytes is the largest manifest, trailing newline included, that
+// the upload API accepts.
+const MaxManifestBytes = 4 << 20
+
 // Manifest schema versions. Version 2 adds github_actions.
 const (
 	ManifestSchemaVersion1 = 1
@@ -115,7 +119,7 @@ func readManifestSummaryFromBundle(bundle []byte) (BundleManifestSummary, error)
 			continue
 		}
 
-		contents, err := readZipFile(file)
+		contents, err := readManifestEntry(file)
 		if err != nil {
 			return BundleManifestSummary{}, err
 		}
@@ -144,19 +148,30 @@ func readManifestSummaryFromBundle(bundle []byte) (BundleManifestSummary, error)
 	return BundleManifestSummary{}, fmt.Errorf("bundle is missing %s", BundleManifestPath)
 }
 
-func readZipFile(file *zip.File) ([]byte, error) {
+// readManifestEntry reads the manifest entry of a bundle and fails when it is
+// larger than MaxManifestBytes, so such a bundle is never uploaded.
+func readManifestEntry(file *zip.File) ([]byte, error) {
+	tooLarge := fmt.Errorf("bundle manifest is larger than the %d-byte limit", MaxManifestBytes)
+	if file.UncompressedSize64 > MaxManifestBytes {
+		return nil, tooLarge
+	}
+
 	handle, err := file.Open()
 	if err != nil {
 		return nil, err
 	}
 
-	contents, readErr := io.ReadAll(handle)
+	contents, readErr := io.ReadAll(io.LimitReader(handle, MaxManifestBytes+1))
 	closeErr := handle.Close()
 	if readErr != nil {
 		return nil, readErr
 	}
 	if closeErr != nil {
 		return nil, closeErr
+	}
+
+	if len(contents) > MaxManifestBytes {
+		return nil, tooLarge
 	}
 
 	return contents, nil

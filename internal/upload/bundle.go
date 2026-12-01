@@ -131,11 +131,11 @@ func BuildBundleWithOptions(options BuildBundleOptions) (Bundle, error) {
 		manifest.SchemaVersion = ManifestSchemaVersion2
 		manifest.GitHubActions, warnings = gitHubActionsManifest(root, options.GitHubActionsFiles)
 	}
-	manifestBytes, err := json.Marshal(manifest)
+	manifest, manifestBytes, sizeWarnings, err := marshalManifest(manifest)
 	if err != nil {
 		return Bundle{}, err
 	}
-	manifestBytes = append(manifestBytes, '\n')
+	warnings = append(warnings, sizeWarnings...)
 
 	var buffer bytes.Buffer
 	writer := zip.NewWriter(&buffer)
@@ -188,6 +188,8 @@ func gitHubActionsManifest(root string, files []GitHubActionsFile) ([]BundleMani
 	entries := make([]BundleManifestGitHubActionsFile, 0, len(sortedFiles))
 	var warnings []string
 	seen := make(map[string]struct{}, len(sortedFiles))
+	usesTotal := 0
+	overBudget := false
 
 	for _, file := range sortedFiles {
 		if _, duplicate := seen[file.Path]; duplicate {
@@ -209,8 +211,23 @@ func gitHubActionsManifest(root string, files []GitHubActionsFile) ([]BundleMani
 			break
 		}
 
+		if overBudget {
+			entries = append(entries, withoutReferences(file.Path))
+
+			continue
+		}
+
 		extraction := extractGitHubActionsFile(root, file)
 		warnings = append(warnings, extraction.Warnings...)
+		if usesTotal+len(extraction.Uses) > MaxGitHubActionsUses {
+			overBudget = true
+			warnings = append(warnings, fmt.Sprintf("more than %d GitHub Actions references; sending %s and later files without references", MaxGitHubActionsUses, file.Path))
+			entries = append(entries, withoutReferences(file.Path))
+
+			continue
+		}
+		usesTotal += len(extraction.Uses)
+
 		entries = append(entries, BundleManifestGitHubActionsFile{
 			Path:       file.Path,
 			Uses:       extraction.Uses,
@@ -219,6 +236,59 @@ func gitHubActionsManifest(root string, files []GitHubActionsFile) ([]BundleMani
 	}
 
 	return entries, warnings
+}
+
+// withoutReferences is the entry for a file listed by path only, which the
+// upload API reads as an incomplete list of references.
+func withoutReferences(path string) BundleManifestGitHubActionsFile {
+	return BundleManifestGitHubActionsFile{Path: path, Uses: []string{}, ParseError: true}
+}
+
+// marshalManifest encodes manifest with a trailing newline. A manifest over
+// MaxManifestBytes is encoded again with every GitHub Actions file that has
+// references listed without them, and fails when it is still too large. It returns the
+// manifest it encoded.
+func marshalManifest(manifest BundleManifest) (BundleManifest, []byte, []string, error) {
+	manifestBytes, err := encodeManifest(manifest)
+	if err != nil {
+		return BundleManifest{}, nil, nil, err
+	}
+	if len(manifestBytes) <= MaxManifestBytes {
+		return manifest, manifestBytes, nil, nil
+	}
+
+	var warnings []string
+	if len(manifest.GitHubActions) > 0 {
+		degraded := make([]BundleManifestGitHubActionsFile, 0, len(manifest.GitHubActions))
+		for _, entry := range manifest.GitHubActions {
+			if len(entry.Uses) > 0 {
+				entry = withoutReferences(entry.Path)
+			}
+			degraded = append(degraded, entry)
+		}
+		manifest.GitHubActions = degraded
+		warnings = append(warnings, fmt.Sprintf("bundle manifest is larger than %d bytes; sending every GitHub Actions file without references", MaxManifestBytes))
+
+		manifestBytes, err = encodeManifest(manifest)
+		if err != nil {
+			return BundleManifest{}, nil, nil, err
+		}
+	}
+
+	if len(manifestBytes) > MaxManifestBytes {
+		return BundleManifest{}, nil, nil, fmt.Errorf("bundle manifest is %d bytes, larger than the %d-byte limit", len(manifestBytes), MaxManifestBytes)
+	}
+
+	return manifest, manifestBytes, warnings, nil
+}
+
+func encodeManifest(manifest BundleManifest) ([]byte, error) {
+	manifestBytes, err := json.Marshal(manifest)
+	if err != nil {
+		return nil, err
+	}
+
+	return append(manifestBytes, '\n'), nil
 }
 
 // IsRepositoryRoot reports whether root is the repository root, so that

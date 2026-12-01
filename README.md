@@ -112,6 +112,14 @@ values is listed without references, and a warning is printed. A `uses:` value
 longer than 1,024 bytes is left out. Discovery reads at most 1,000 workflow and
 action files.
 
+The manifest lists at most 10,000 `uses:` values in total. Files are read in
+path order, and the file that would go past that total, and every file after
+it, is listed without references, with a warning. When a manifest would be
+larger than 4 MiB, `bundle` lists every workflow and action file without
+references, with a warning. If it is still larger than 4 MiB, the bundle is not
+written. `upload` refuses a bundle whose manifest is larger than 4 MiB before
+sending anything.
+
 A repository with workflows but no dependency files can still be bundled. To
 leave GitHub Actions out, pass `--exclude '.github/**'` and exclude any other
 directories that hold `action.yml` files.

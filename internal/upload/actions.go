@@ -20,7 +20,10 @@ const (
 	MaxGitHubActionsFileBytes   = 1 << 20
 	MaxGitHubActionsUsesPerFile = 1000
 	MaxGitHubActionsUsesBytes   = 1024
-	maxGitHubActionsPathLength  = 4096
+	// MaxGitHubActionsUses is the total of uses: values across all files,
+	// counted per file before deduplication.
+	MaxGitHubActionsUses       = 10000
+	maxGitHubActionsPathLength = 4096
 	// maxGitHubActionsNodeVisits bounds the walk when aliases repeat large
 	// lists; a 1 MiB file without aliases stays far below it.
 	maxGitHubActionsNodeVisits = 1 << 22
