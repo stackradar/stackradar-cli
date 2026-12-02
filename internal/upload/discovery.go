@@ -21,6 +21,8 @@ type DiscoverOptions struct {
 	// GitHubActions also finds workflow and action files under Root, which
 	// must be the repository root.
 	GitHubActions bool
+	// RepositoryRoot is the repository that holds Root. Empty means Root.
+	RepositoryRoot string
 }
 
 type Discovery struct {
@@ -100,6 +102,16 @@ func Discover(options DiscoverOptions) (Discovery, error) {
 	gitignore, err := loadRootGitignore(root)
 	if err != nil {
 		return Discovery{}, err
+	}
+
+	// Paths are checked for testdata from the repository root, so a scan
+	// that starts inside a testdata directory still skips its go.mod files.
+	var pathPrefix string
+	if options.RepositoryRoot != "" {
+		pathPrefix, err = repositoryPathPrefix(root, options.RepositoryRoot)
+		if err != nil {
+			return Discovery{}, err
+		}
 	}
 
 	var discovery Discovery
@@ -184,7 +196,7 @@ func Discover(options DiscoverOptions) (Discovery, error) {
 			return nil
 		}
 
-		if entry.Name() == goModFileName && inTestdataDirectory(relativePath) {
+		if entry.Name() == goModFileName && inTestdataDirectory(path.Join(pathPrefix, relativePath)) {
 			return nil
 		}
 

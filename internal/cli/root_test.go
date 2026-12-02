@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -475,14 +476,37 @@ func TestBundleCommandBundlesGoModFiles(t *testing.T) {
 		t.Fatalf("decode manifest: %v", err)
 	}
 
+	manifestFiles := make(map[string]string, len(manifest.Files))
 	for _, file := range manifest.Files {
-		if file.Ecosystem != "golang" {
-			t.Fatalf("manifest file %s ecosystem = %q, want golang", file.Path, file.Ecosystem)
-		}
+		manifestFiles[file.Path] = file.Ecosystem
 	}
 
-	if len(manifest.Files) != 2 {
-		t.Fatalf("manifest files = %#v, want 2 entries", manifest.Files)
+	wantManifestFiles := map[string]string{"go.mod": "golang", "tools/go.mod": "golang"}
+	if len(manifest.Files) != len(wantManifestFiles) || !reflect.DeepEqual(manifestFiles, wantManifestFiles) {
+		t.Fatalf("manifest files = %#v, want %#v", manifest.Files, wantManifestFiles)
+	}
+}
+
+func TestBundleCommandSkipsGoModFilesWhenScanningInsideTestdata(t *testing.T) {
+	repositoryRoot := t.TempDir()
+	writeCLIFile(t, repositoryRoot, "internal/parser/testdata/go.mod", "module example.com/fixture\n")
+	writeCLIFile(t, repositoryRoot, "internal/parser/testdata/package.json", "{}\n")
+	scanPath := filepath.Join(repositoryRoot, "internal", "parser", "testdata")
+	outputPath := filepath.Join(t.TempDir(), "stackradar-upload.zip")
+
+	stdout, _, err := executeForTest(t, "bundle", "--path", scanPath, "--repository-root", repositoryRoot, "--output", outputPath)
+
+	if err != nil {
+		t.Fatalf("expected bundle command to succeed, got %v", err)
+	}
+
+	if strings.Contains(stdout, "go.mod") {
+		t.Fatalf("expected go.mod under testdata to be skipped, got %q", stdout)
+	}
+
+	got := readZipFileEntries(t, outputPath)
+	if _, ok := got["internal/parser/testdata/package.json"]; !ok {
+		t.Fatalf("expected package.json under testdata to be bundled, got %#v", got)
 	}
 }
 
