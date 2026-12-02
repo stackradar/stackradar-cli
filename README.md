@@ -89,6 +89,8 @@ name and version, which is sent alongside it (up to 200 characters).
 Bundles contain:
 
 - discovered dependency manifests and lockfiles
+- Go `go.mod` files, except those under a `testdata` directory (`go.sum` and
+  `go.work` are not sent)
 - `.nvmrc` and `.node-version` files in directories that also hold an npm
   manifest or lockfile
 - `stackradar-manifest.json`, including CLI metadata, git commit/ref/branch

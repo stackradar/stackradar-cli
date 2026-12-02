@@ -430,6 +430,62 @@ func TestBundleCommandReturnsErrorWhenNoDependencyFilesAreFound(t *testing.T) {
 	}
 }
 
+func TestBundleCommandBundlesGoModFiles(t *testing.T) {
+	root := t.TempDir()
+	writeCLIFile(t, root, "go.mod", "module example.com/radar\n\ngo 1.24\n")
+	writeCLIFile(t, root, "go.sum", "")
+	writeCLIFile(t, root, "tools/go.mod", "module example.com/radar/tools\n")
+	writeCLIFile(t, root, "internal/parser/testdata/go.mod", "module example.com/fixture\n")
+	outputPath := filepath.Join(t.TempDir(), "stackradar-upload.zip")
+
+	stdout, stderr, err := executeForTest(t, "bundle", "--path", root, "--output", outputPath)
+
+	if err != nil {
+		t.Fatalf("expected bundle command to succeed, got %v", err)
+	}
+
+	if stderr != "" {
+		t.Fatalf("expected no stderr, got %q", stderr)
+	}
+
+	for _, expected := range []string{"go.mod (golang", "tools/go.mod (golang", "files: 2"} {
+		if !strings.Contains(stdout, expected) {
+			t.Fatalf("expected bundle output to contain %q, got %q", expected, stdout)
+		}
+	}
+
+	got := readZipFileEntries(t, outputPath)
+	want := map[string]string{
+		"go.mod":       "module example.com/radar\n\ngo 1.24\n",
+		"tools/go.mod": "module example.com/radar/tools\n",
+	}
+
+	for path, contents := range want {
+		if got[path] != contents {
+			t.Fatalf("bundle entry %s = %q, want %q", path, got[path], contents)
+		}
+	}
+
+	if len(got) != len(want)+1 {
+		t.Fatalf("bundle entries = %#v, want the go.mod files and the manifest", got)
+	}
+
+	var manifest upload.BundleManifest
+	if err := json.Unmarshal([]byte(got[upload.BundleManifestPath]), &manifest); err != nil {
+		t.Fatalf("decode manifest: %v", err)
+	}
+
+	for _, file := range manifest.Files {
+		if file.Ecosystem != "golang" {
+			t.Fatalf("manifest file %s ecosystem = %q, want golang", file.Path, file.Ecosystem)
+		}
+	}
+
+	if len(manifest.Files) != 2 {
+		t.Fatalf("manifest files = %#v, want 2 entries", manifest.Files)
+	}
+}
+
 func readZipFileEntries(t *testing.T, zipPath string) map[string]string {
 	t.Helper()
 

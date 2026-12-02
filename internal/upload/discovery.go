@@ -63,6 +63,7 @@ var supportedFileEcosystems = map[string]string{
 	"composer.json":        "composer",
 	"composer.lock":        "composer",
 	"deno.lock":            "npm",
+	"go.mod":               "golang",
 	"npm-shrinkwrap.json":  "npm",
 	"package-lock.json":    "npm",
 	"package.json":         "npm",
@@ -81,6 +82,8 @@ var nodeVersionFileNames = map[string]struct{}{
 	".node-version": {},
 	".nvmrc":        {},
 }
+
+const goModFileName = "go.mod"
 
 func Discover(options DiscoverOptions) (Discovery, error) {
 	root := options.Root
@@ -181,6 +184,10 @@ func Discover(options DiscoverOptions) (Discovery, error) {
 			return nil
 		}
 
+		if entry.Name() == goModFileName && inTestdataDirectory(relativePath) {
+			return nil
+		}
+
 		info, err := entry.Info()
 		if err != nil {
 			return err
@@ -260,6 +267,20 @@ func (discovery *Discovery) addGitHubActionsFile(relativePath string, kind GitHu
 	})
 
 	return nil
+}
+
+// inTestdataDirectory reports whether a parent directory of relativePath is
+// named testdata, which the go command ignores.
+func inTestdataDirectory(relativePath string) bool {
+	directories := strings.Split(path.Dir(relativePath), "/")
+
+	for _, directory := range directories {
+		if directory == "testdata" {
+			return true
+		}
+	}
+
+	return false
 }
 
 // filesBesideNPMProjects keeps the candidates whose directory holds an npm
