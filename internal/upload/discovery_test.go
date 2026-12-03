@@ -185,6 +185,73 @@ func TestDiscoverReturnsNoDependencyFilesError(t *testing.T) {
 	}
 }
 
+func TestDiscoverFindsGoModFiles(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, root, "go.mod", "module example.com/radar\n")
+	writeTestFile(t, root, "go.sum", "")
+	writeTestFile(t, root, "go.work", "go 1.24\n")
+	writeTestFile(t, root, "services/api/go.mod", "module example.com/radar/api\n")
+	writeTestFile(t, root, "services/api/go.sum", "")
+
+	discovery, err := Discover(DiscoverOptions{Root: root})
+
+	if err != nil {
+		t.Fatalf("expected discovery to succeed, got %v", err)
+	}
+
+	got := pathsByEcosystem(discovery.Files)
+	want := map[string]string{
+		"go.mod":              "golang",
+		"services/api/go.mod": "golang",
+	}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("discovered files = %#v, want %#v", got, want)
+	}
+}
+
+func TestDiscoverSkipsGoModFilesUnderTestdata(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, root, "go.mod", "module example.com/radar\n")
+	writeTestFile(t, root, "testdata/go.mod", "module example.com/fixture\n")
+	writeTestFile(t, root, "internal/parser/testdata/go.mod", "module example.com/fixture\n")
+	writeTestFile(t, root, "internal/parser/testdata/module/go.mod", "module example.com/fixture\n")
+	writeTestFile(t, root, "vendor/github.com/acme/lib/go.mod", "module github.com/acme/lib\n")
+	writeTestFile(t, root, "testdata/package.json", "{}")
+	writeTestFile(t, root, "mytestdata/go.mod", "module example.com/radar/tools\n")
+
+	discovery, err := Discover(DiscoverOptions{Root: root})
+
+	if err != nil {
+		t.Fatalf("expected discovery to succeed, got %v", err)
+	}
+
+	got := paths(discovery.Files)
+	want := []string{"go.mod", "mytestdata/go.mod", "testdata/package.json"}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("discovered paths = %#v, want %#v", got, want)
+	}
+}
+
+func TestDiscoverAcceptsARepositoryWithOnlyGoMod(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, root, "go.mod", "module example.com/radar\n")
+
+	discovery, err := Discover(DiscoverOptions{Root: root})
+
+	if err != nil {
+		t.Fatalf("expected discovery to succeed, got %v", err)
+	}
+
+	got := pathsByEcosystem(discovery.Files)
+	want := map[string]string{"go.mod": "golang"}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("discovered files = %#v, want %#v", got, want)
+	}
+}
+
 func pathsByEcosystem(files []File) map[string]string {
 	result := make(map[string]string, len(files))
 

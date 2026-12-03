@@ -21,6 +21,8 @@ type DiscoverOptions struct {
 	// GitHubActions also finds workflow and action files under Root, which
 	// must be the repository root.
 	GitHubActions bool
+	// RepositoryRoot is the repository that holds Root. Empty means Root.
+	RepositoryRoot string
 }
 
 type Discovery struct {
@@ -63,6 +65,7 @@ var supportedFileEcosystems = map[string]string{
 	"composer.json":        "composer",
 	"composer.lock":        "composer",
 	"deno.lock":            "npm",
+	"go.mod":               "golang",
 	"npm-shrinkwrap.json":  "npm",
 	"package-lock.json":    "npm",
 	"package.json":         "npm",
@@ -82,6 +85,8 @@ var nodeVersionFileNames = map[string]struct{}{
 	".nvmrc":        {},
 }
 
+const goModFileName = "go.mod"
+
 func Discover(options DiscoverOptions) (Discovery, error) {
 	root := options.Root
 	if root == "" {
@@ -97,6 +102,16 @@ func Discover(options DiscoverOptions) (Discovery, error) {
 	gitignore, err := loadRootGitignore(root)
 	if err != nil {
 		return Discovery{}, err
+	}
+
+	// Paths are checked for testdata from the repository root, so a scan
+	// that starts inside a testdata directory still skips its go.mod files.
+	var pathPrefix string
+	if options.RepositoryRoot != "" {
+		pathPrefix, err = repositoryPathPrefix(root, options.RepositoryRoot)
+		if err != nil {
+			return Discovery{}, err
+		}
 	}
 
 	var discovery Discovery
@@ -181,6 +196,10 @@ func Discover(options DiscoverOptions) (Discovery, error) {
 			return nil
 		}
 
+		if entry.Name() == goModFileName && inTestdataDirectory(path.Join(pathPrefix, relativePath)) {
+			return nil
+		}
+
 		info, err := entry.Info()
 		if err != nil {
 			return err
@@ -260,6 +279,20 @@ func (discovery *Discovery) addGitHubActionsFile(relativePath string, kind GitHu
 	})
 
 	return nil
+}
+
+// inTestdataDirectory reports whether a parent directory of relativePath is
+// named testdata, which the go command ignores.
+func inTestdataDirectory(relativePath string) bool {
+	directories := strings.Split(path.Dir(relativePath), "/")
+
+	for _, directory := range directories {
+		if directory == "testdata" {
+			return true
+		}
+	}
+
+	return false
 }
 
 // filesBesideNPMProjects keeps the candidates whose directory holds an npm

@@ -62,10 +62,11 @@ func prepareBundle(root string, repositoryRoot string, excludes []string, allowE
 	}
 
 	discovery, err := upload.Discover(upload.DiscoverOptions{
-		Root:          root,
-		Excludes:      excludes,
-		AllowEmpty:    allowEmpty,
-		GitHubActions: gitHubActions,
+		Root:           root,
+		Excludes:       excludes,
+		AllowEmpty:     allowEmpty,
+		GitHubActions:  gitHubActions,
+		RepositoryRoot: repositoryRoot,
 	})
 	if err != nil {
 		return upload.Discovery{}, upload.Bundle{}, err
