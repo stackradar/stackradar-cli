@@ -131,7 +131,8 @@ func TestUploadBundleInitializesAndStoresBundle(t *testing.T) {
 			if _, err := writer.Write([]byte(`{
 				"upload_id": "run-123",
 				"artifact_id": "artifact-456",
-				"status": "processing"
+				"status": "processing",
+				"url": "https://stackradar.com/organizations/acme/projects/web"
 			}`)); err != nil {
 				t.Fatalf("write store response: %v", err)
 			}
@@ -184,6 +185,9 @@ func TestUploadBundleInitializesAndStoresBundle(t *testing.T) {
 	if result.Status != "processing" {
 		t.Fatalf("status = %q, want processing", result.Status)
 	}
+	if result.URL != "https://stackradar.com/organizations/acme/projects/web" {
+		t.Fatalf("URL = %q, want the project page", result.URL)
+	}
 }
 
 func TestUploadBundleSignedUploadHeadersOverrideUserAgent(t *testing.T) {
@@ -231,18 +235,22 @@ func TestUploadBundleSignedUploadHeadersOverrideUserAgent(t *testing.T) {
 	defer server.Close()
 	serverURL = server.URL
 
-	if _, err := UploadBundle(UploadOptions{
+	result, err := UploadBundle(UploadOptions{
 		APIURL:        server.URL,
 		Token:         "secret-token",
 		BundlePath:    bundlePath,
 		ClientName:    "stackradar-cli",
 		ClientVersion: "dev",
 		HTTPClient:    server.Client(),
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("expected upload to succeed, got %v", err)
 	}
 	if !storeCalled {
 		t.Fatal("expected bundle store request")
+	}
+	if result.URL != "" {
+		t.Fatalf("URL = %q, want empty when the server sends none", result.URL)
 	}
 }
 
