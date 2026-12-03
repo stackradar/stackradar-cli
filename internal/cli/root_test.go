@@ -160,7 +160,7 @@ func TestUploadCommandRequiresToken(t *testing.T) {
 func TestUploadCommandUploadsBundleWithTokenFlag(t *testing.T) {
 	bundlePath := filepath.Join(t.TempDir(), "stackradar-upload.zip")
 	writeUploadBundleForCLITest(t, bundlePath)
-	server, _ := newUploadCommandTestServer(t, "flag-token")
+	server, _ := newUploadCommandTestServer(t, "flag-token", "https://stackradar.com/organizations/acme/projects/web")
 
 	stdout, stderr, err := executeForTest(t, "upload", bundlePath, "--token", "flag-token", "--api-url", server.URL)
 
@@ -172,15 +172,13 @@ func TestUploadCommandUploadsBundleWithTokenFlag(t *testing.T) {
 		t.Fatalf("expected no stderr, got %q", stderr)
 	}
 
-	for _, expected := range []string{
-		"Bundle uploaded:",
-		"upload_id: run-123",
-		"artifact_id: artifact-456",
-		"status: processing",
-	} {
-		if !strings.Contains(stdout, expected) {
-			t.Fatalf("expected stdout to contain %q, got %q", expected, stdout)
-		}
+	want := "Bundle uploaded:\n" +
+		"  upload_id: run-123\n" +
+		"  artifact_id: artifact-456\n" +
+		"  status: processing\n" +
+		"  url: https://stackradar.com/organizations/acme/projects/web\n"
+	if stdout != want {
+		t.Fatalf("stdout = %q, want %q", stdout, want)
 	}
 
 	if strings.Contains(stdout, "flag-token") || strings.Contains(stderr, "flag-token") {
@@ -193,7 +191,7 @@ func TestUploadCommandUploadsBundleWithTokenEnvironmentVariable(t *testing.T) {
 
 	bundlePath := filepath.Join(t.TempDir(), "stackradar-upload.zip")
 	writeUploadBundleForCLITest(t, bundlePath)
-	server, _ := newUploadCommandTestServer(t, "env-token")
+	server, _ := newUploadCommandTestServer(t, "env-token", "")
 
 	stdout, stderr, err := executeForTest(t, "upload", bundlePath, "--api-url", server.URL)
 
@@ -209,8 +207,32 @@ func TestUploadCommandUploadsBundleWithTokenEnvironmentVariable(t *testing.T) {
 		t.Fatalf("expected stdout to contain upload status, got %q", stdout)
 	}
 
+	if strings.Contains(stdout, "url:") {
+		t.Fatalf("expected no url line when the server sends none, got %q", stdout)
+	}
+
 	if strings.Contains(stdout, "env-token") || strings.Contains(stderr, "env-token") {
 		t.Fatalf("expected output not to contain the token, got stdout %q stderr %q", stdout, stderr)
+	}
+}
+
+func TestUploadCommandOmitsAURLWithControlCharacters(t *testing.T) {
+	bundlePath := filepath.Join(t.TempDir(), "stackradar-upload.zip")
+	writeUploadBundleForCLITest(t, bundlePath)
+	server, _ := newUploadCommandTestServer(t, "flag-token", "https://stackradar.com/x\n  upload_id: forged")
+
+	stdout, stderr, err := executeForTest(t, "upload", bundlePath, "--token", "flag-token", "--api-url", server.URL)
+
+	if err != nil {
+		t.Fatalf("expected upload command to succeed, got %v (stderr %q)", err, stderr)
+	}
+
+	want := "Bundle uploaded:\n" +
+		"  upload_id: run-123\n" +
+		"  artifact_id: artifact-456\n" +
+		"  status: processing\n"
+	if stdout != want {
+		t.Fatalf("stdout = %q, want %q", stdout, want)
 	}
 }
 
@@ -231,7 +253,7 @@ func TestUploadCommandSendsIntegrationFromEnvironment(t *testing.T) {
 
 			bundlePath := filepath.Join(t.TempDir(), "stackradar-upload.zip")
 			writeUploadBundleForCLITest(t, bundlePath)
-			server, client := newUploadCommandTestServer(t, "flag-token")
+			server, client := newUploadCommandTestServer(t, "flag-token", "")
 
 			if _, stderr, err := executeForTest(t, "upload", bundlePath, "--token", "flag-token", "--api-url", server.URL); err != nil {
 				t.Fatalf("expected upload command to succeed, got %v (stderr %q)", err, stderr)
@@ -545,7 +567,8 @@ func readZipFileEntries(t *testing.T, zipPath string) map[string]string {
 	return result
 }
 
-func newUploadCommandTestServer(t *testing.T, expectedToken string) (*httptest.Server, func() map[string]any) {
+// newUploadCommandTestServer serves both upload steps. An empty storeURL leaves url out of the store response.
+func newUploadCommandTestServer(t *testing.T, expectedToken string, storeURL string) (*httptest.Server, func() map[string]any) {
 	t.Helper()
 
 	var serverURL string
@@ -603,13 +626,18 @@ func newUploadCommandTestServer(t *testing.T, expectedToken string) (*httptest.S
 				t.Fatalf("content type = %q, want application/zip", got)
 			}
 
+			stored := map[string]string{
+				"upload_id":   "run-123",
+				"artifact_id": "artifact-456",
+				"status":      "processing",
+			}
+			if storeURL != "" {
+				stored["url"] = storeURL
+			}
+
 			writer.Header().Set("Content-Type", "application/json")
 			writer.WriteHeader(http.StatusAccepted)
-			if _, err := writer.Write([]byte(`{
-				"upload_id": "run-123",
-				"artifact_id": "artifact-456",
-				"status": "processing"
-			}`)); err != nil {
+			if err := json.NewEncoder(writer).Encode(stored); err != nil {
 				t.Fatalf("write upload response: %v", err)
 			}
 

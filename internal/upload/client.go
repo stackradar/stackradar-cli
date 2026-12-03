@@ -73,6 +73,7 @@ type UploadResult struct {
 	UploadID   string
 	ArtifactID string
 	Status     string
+	URL        string
 }
 
 type initializeUploadPayload struct {
@@ -121,6 +122,7 @@ type storeUploadResponse struct {
 	UploadID   string `json:"upload_id"`
 	ArtifactID string `json:"artifact_id"`
 	Status     string `json:"status"`
+	URL        string `json:"url"`
 }
 
 type uploadHeaders map[string]string
