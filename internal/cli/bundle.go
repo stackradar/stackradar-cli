@@ -22,11 +22,17 @@ func newBundleCommand(streams Streams) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "bundle",
 		Short: "Bundle dependency evidence without uploading it",
-		Long:  "Discover dependency manifests, lockfiles and Node.js version files, package them into a deterministic zip bundle, and write it locally.",
-		Args:  cobra.NoArgs,
+		Long: "Discover dependency manifests, lockfiles and Node.js version files, package them into a deterministic zip bundle, and write it locally.\n\n" +
+			"When --path is the repository root, the uses: references in .github/workflows/*.yml and in every action.yml are also listed in the bundle manifest. " +
+			"Those workflow and action files are read but never added to the bundle.",
+		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, args []string) error {
 			discovery, bundle, err := prepareBundle(path, repositoryRoot, excludes, allowEmpty)
 			if err != nil {
+				return err
+			}
+
+			if err := writeBundleWarnings(streams.Err, discovery, bundle); err != nil {
 				return err
 			}
 
@@ -48,21 +54,32 @@ func newBundleCommand(streams Streams) *cobra.Command {
 }
 
 func prepareBundle(root string, repositoryRoot string, excludes []string, allowEmpty bool) (upload.Discovery, upload.Bundle, error) {
+	// Workflows are read only from the repository root: below it, the
+	// repository's own .github/workflows is outside the scanned path.
+	gitHubActions, err := upload.IsRepositoryRoot(root, repositoryRoot)
+	if err != nil {
+		return upload.Discovery{}, upload.Bundle{}, err
+	}
+
 	discovery, err := upload.Discover(upload.DiscoverOptions{
-		Root:       root,
-		Excludes:   excludes,
-		AllowEmpty: allowEmpty,
+		Root:           root,
+		Excludes:       excludes,
+		AllowEmpty:     allowEmpty,
+		GitHubActions:  gitHubActions,
+		RepositoryRoot: repositoryRoot,
 	})
 	if err != nil {
 		return upload.Discovery{}, upload.Bundle{}, err
 	}
 
 	bundle, err := upload.BuildBundleWithOptions(upload.BuildBundleOptions{
-		Root:           root,
-		RepositoryRoot: repositoryRoot,
-		Files:          discovery.Files,
-		ClientName:     "stackradar-cli",
-		ClientVersion:  buildinfo.Version,
+		Root:               root,
+		RepositoryRoot:     repositoryRoot,
+		Files:              discovery.Files,
+		GitHubActions:      gitHubActions,
+		GitHubActionsFiles: discovery.GitHubActionsFiles,
+		ClientName:         "stackradar-cli",
+		ClientVersion:      buildinfo.Version,
 	})
 	if err != nil {
 		return upload.Discovery{}, upload.Bundle{}, err
@@ -79,6 +96,23 @@ func writeBundleReport(writer io.Writer, discovery upload.Discovery, bundle uplo
 	for _, file := range discovery.Files {
 		if _, err := fmt.Fprintf(writer, "  - %s (%s, %s)\n", file.Path, file.Ecosystem, formatBytes(file.SizeBytes)); err != nil {
 			return err
+		}
+	}
+
+	if len(bundle.Manifest.GitHubActions) > 0 {
+		if _, err := fmt.Fprintln(writer, "GitHub Actions files (references only, not bundled):"); err != nil {
+			return err
+		}
+
+		for _, file := range bundle.Manifest.GitHubActions {
+			detail := formatCount(len(file.Uses), "reference", "references")
+			if file.ParseError {
+				detail = "parse error"
+			}
+
+			if _, err := fmt.Fprintf(writer, "  - %s (%s)\n", file.Path, detail); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -119,6 +153,24 @@ func writeBundleReport(writer io.Writer, discovery upload.Discovery, bundle uplo
 	}
 
 	return nil
+}
+
+func writeBundleWarnings(writer io.Writer, discovery upload.Discovery, bundle upload.Bundle) error {
+	for _, warning := range append(append([]string(nil), discovery.Warnings...), bundle.Warnings...) {
+		if _, err := fmt.Fprintf(writer, "warning: %s\n", warning); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func formatCount(count int, singular string, plural string) string {
+	if count == 1 {
+		return "1 " + singular
+	}
+
+	return fmt.Sprintf("%d %s", count, plural)
 }
 
 func formatBytes(size int64) string {
