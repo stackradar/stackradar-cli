@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"unicode"
 
 	"github.com/spf13/cobra"
 	"github.com/stackradar/stackradar-cli/internal/buildinfo"
@@ -125,6 +126,12 @@ func writeUploadReport(writer io.Writer, result upload.UploadResult) error {
 	}
 	if _, err := fmt.Fprintf(writer, "  status: %s\n", result.Status); err != nil {
 		return err
+	}
+	// A control character could break the line-based report that wrappers parse, so such a URL is left out.
+	if result.URL != "" && !strings.ContainsFunc(result.URL, unicode.IsControl) {
+		if _, err := fmt.Fprintf(writer, "  url: %s\n", result.URL); err != nil {
+			return err
+		}
 	}
 
 	return nil

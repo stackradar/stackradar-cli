@@ -12,17 +12,24 @@ import (
 	"strings"
 )
 
-var ErrNoDependencyFiles = errors.New("no supported dependency files found")
+var ErrNoDependencyFiles = errors.New("no supported dependency files or GitHub Actions workflows found")
 
 type DiscoverOptions struct {
 	Root       string
 	Excludes   []string
 	AllowEmpty bool
+	// GitHubActions also finds workflow and action files under Root, which
+	// must be the repository root.
+	GitHubActions bool
+	// RepositoryRoot is the repository that holds Root. Empty means Root.
+	RepositoryRoot string
 }
 
 type Discovery struct {
 	Files              []File
+	GitHubActionsFiles []GitHubActionsFile
 	SkippedDirectories []SkippedDirectory
+	Warnings           []string
 }
 
 type File struct {
@@ -58,6 +65,7 @@ var supportedFileEcosystems = map[string]string{
 	"composer.json":        "composer",
 	"composer.lock":        "composer",
 	"deno.lock":            "npm",
+	"go.mod":               "golang",
 	"npm-shrinkwrap.json":  "npm",
 	"package-lock.json":    "npm",
 	"package.json":         "npm",
@@ -77,6 +85,8 @@ var nodeVersionFileNames = map[string]struct{}{
 	".nvmrc":        {},
 }
 
+const goModFileName = "go.mod"
+
 func Discover(options DiscoverOptions) (Discovery, error) {
 	root := options.Root
 	if root == "" {
@@ -92,6 +102,16 @@ func Discover(options DiscoverOptions) (Discovery, error) {
 	gitignore, err := loadRootGitignore(root)
 	if err != nil {
 		return Discovery{}, err
+	}
+
+	// Paths are checked for testdata from the repository root, so a scan
+	// that starts inside a testdata directory still skips its go.mod files.
+	var pathPrefix string
+	if options.RepositoryRoot != "" {
+		pathPrefix, err = repositoryPathPrefix(root, options.RepositoryRoot)
+		if err != nil {
+			return Discovery{}, err
+		}
 	}
 
 	var discovery Discovery
@@ -163,9 +183,20 @@ func Discover(options DiscoverOptions) (Discovery, error) {
 			return nil
 		}
 
+		if options.GitHubActions {
+			// A workflow or action file is never also bundled as a dependency file.
+			if kind, ok := gitHubActionsFileKind(relativePath); ok {
+				return discovery.addGitHubActionsFile(relativePath, kind, entry)
+			}
+		}
+
 		_, isNodeVersionFile := nodeVersionFileNames[entry.Name()]
 		ecosystem, supported := supportedFileEcosystems[entry.Name()]
 		if !supported && !isNodeVersionFile {
+			return nil
+		}
+
+		if entry.Name() == goModFileName && inTestdataDirectory(path.Join(pathPrefix, relativePath)) {
 			return nil
 		}
 
@@ -202,15 +233,66 @@ func Discover(options DiscoverOptions) (Discovery, error) {
 	sort.Slice(discovery.Files, func(left int, right int) bool {
 		return discovery.Files[left].Path < discovery.Files[right].Path
 	})
+	sort.Slice(discovery.GitHubActionsFiles, func(left int, right int) bool {
+		return discovery.GitHubActionsFiles[left].Path < discovery.GitHubActionsFiles[right].Path
+	})
 	sort.Slice(discovery.SkippedDirectories, func(left int, right int) bool {
 		return discovery.SkippedDirectories[left].Path < discovery.SkippedDirectories[right].Path
 	})
 
-	if len(discovery.Files) == 0 && !options.AllowEmpty {
+	if len(discovery.GitHubActionsFiles) > MaxGitHubActionsFiles {
+		discovery.Warnings = append(discovery.Warnings, fmt.Sprintf(
+			"found %d GitHub Actions files; sending references from the first %d by path",
+			len(discovery.GitHubActionsFiles),
+			MaxGitHubActionsFiles,
+		))
+		discovery.GitHubActionsFiles = discovery.GitHubActionsFiles[:MaxGitHubActionsFiles]
+	}
+
+	if len(discovery.Files) == 0 && len(discovery.GitHubActionsFiles) == 0 && !options.AllowEmpty {
 		return discovery, ErrNoDependencyFiles
 	}
 
 	return discovery, nil
+}
+
+func (discovery *Discovery) addGitHubActionsFile(relativePath string, kind GitHubActionsFileKind, entry fs.DirEntry) error {
+	if !entry.Type().IsRegular() {
+		return nil
+	}
+
+	if !isUploadableManifestPath(relativePath) {
+		discovery.Warnings = append(discovery.Warnings, fmt.Sprintf("skipping GitHub Actions file %q: the path cannot be uploaded", relativePath))
+
+		return nil
+	}
+
+	info, err := entry.Info()
+	if err != nil {
+		return err
+	}
+
+	discovery.GitHubActionsFiles = append(discovery.GitHubActionsFiles, GitHubActionsFile{
+		Path:      relativePath,
+		Kind:      kind,
+		SizeBytes: info.Size(),
+	})
+
+	return nil
+}
+
+// inTestdataDirectory reports whether a parent directory of relativePath is
+// named testdata, which the go command ignores.
+func inTestdataDirectory(relativePath string) bool {
+	directories := strings.Split(path.Dir(relativePath), "/")
+
+	for _, directory := range directories {
+		if directory == "testdata" {
+			return true
+		}
+	}
+
+	return false
 }
 
 // filesBesideNPMProjects keeps the candidates whose directory holds an npm
