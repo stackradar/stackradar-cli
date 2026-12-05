@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -87,6 +88,33 @@ var nodeVersionFileNames = map[string]struct{}{
 
 const goModFileName = "go.mod"
 
+const nuGetEcosystem = "nuget"
+
+var nuGetFileNames = map[string]struct{}{
+	"Directory.Packages.props": {},
+	"packages.config":          {},
+	"packages.lock.json":       {},
+}
+
+var nuGetProjectFileExtensions = map[string]struct{}{
+	".csproj": {},
+	".fsproj": {},
+	".vbproj": {},
+}
+
+// nuGetPerProjectFileName matches the lockfile or packages.config NuGet reads
+// for one project when several share a directory.
+var nuGetPerProjectFileName = regexp.MustCompile(`^packages\.(.+)\.(lock\.json|config)$`)
+
+// nuGetIgnoredDirectoryNames hold NuGet build output and restored packages.
+// They apply to .NET files only: packages/ is also the usual npm workspace
+// folder.
+var nuGetIgnoredDirectoryNames = map[string]struct{}{
+	"bin":      {},
+	"obj":      {},
+	"packages": {},
+}
+
 func Discover(options DiscoverOptions) (Discovery, error) {
 	root := options.Root
 	if root == "" {
@@ -104,8 +132,8 @@ func Discover(options DiscoverOptions) (Discovery, error) {
 		return Discovery{}, err
 	}
 
-	// Paths are checked for testdata from the repository root, so a scan
-	// that starts inside a testdata directory still skips its go.mod files.
+	// Paths are checked for ignored directories from the repository root, so a
+	// scan that starts inside testdata or packages still skips the files in it.
 	var pathPrefix string
 	if options.RepositoryRoot != "" {
 		pathPrefix, err = repositoryPathPrefix(root, options.RepositoryRoot)
@@ -192,11 +220,26 @@ func Discover(options DiscoverOptions) (Discovery, error) {
 
 		_, isNodeVersionFile := nodeVersionFileNames[entry.Name()]
 		ecosystem, supported := supportedFileEcosystems[entry.Name()]
+		if !supported && isNuGetFile(entry.Name()) {
+			if inDirectoryNamed(path.Join(pathPrefix, relativePath), nuGetIgnoredDirectoryNames) {
+				return nil
+			}
+
+			// Project file names are free-form, unlike the fixed names above.
+			if !isUploadableManifestPath(relativePath) {
+				discovery.Warnings = append(discovery.Warnings, fmt.Sprintf("skipping .NET file %q: the path cannot be uploaded", relativePath))
+
+				return nil
+			}
+
+			ecosystem, supported = nuGetEcosystem, true
+		}
+
 		if !supported && !isNodeVersionFile {
 			return nil
 		}
 
-		if entry.Name() == goModFileName && inTestdataDirectory(path.Join(pathPrefix, relativePath)) {
+		if entry.Name() == goModFileName && inDirectoryNamed(path.Join(pathPrefix, relativePath), goIgnoredDirectoryNames) {
 			return nil
 		}
 
@@ -281,18 +324,37 @@ func (discovery *Discovery) addGitHubActionsFile(relativePath string, kind GitHu
 	return nil
 }
 
-// inTestdataDirectory reports whether a parent directory of relativePath is
-// named testdata, which the go command ignores.
-func inTestdataDirectory(relativePath string) bool {
+// goIgnoredDirectoryNames hold go.mod files the go command ignores.
+var goIgnoredDirectoryNames = map[string]struct{}{
+	"testdata": {},
+}
+
+// inDirectoryNamed reports whether a parent directory of relativePath has one
+// of the given names.
+func inDirectoryNamed(relativePath string, names map[string]struct{}) bool {
 	directories := strings.Split(path.Dir(relativePath), "/")
 
 	for _, directory := range directories {
-		if directory == "testdata" {
+		if _, ok := names[directory]; ok {
 			return true
 		}
 	}
 
 	return false
+}
+
+// isNuGetFile reports whether name is a .NET project file, a NuGet lockfile or
+// packages.config, or a Directory.Packages.props file.
+func isNuGetFile(name string) bool {
+	if _, ok := nuGetFileNames[name]; ok {
+		return true
+	}
+
+	if _, ok := nuGetProjectFileExtensions[strings.ToLower(path.Ext(name))]; ok {
+		return true
+	}
+
+	return nuGetPerProjectFileName.MatchString(name)
 }
 
 // filesBesideNPMProjects keeps the candidates whose directory holds an npm

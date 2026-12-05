@@ -91,6 +91,11 @@ Bundles contain:
 - discovered dependency manifests and lockfiles
 - Go `go.mod` files, except those under a `testdata` directory (`go.sum` and
   `go.work` are not sent)
+- .NET `.csproj`, `.fsproj` and `.vbproj` project files, `packages.lock.json`
+  and `packages.<Project>.lock.json`, `packages.config` and
+  `packages.<Project>.config`, and `Directory.Packages.props`, except those
+  under a `bin`, `obj` or `packages` directory (`Directory.Build.props`,
+  `global.json`, `nuget.config` and `obj/project.assets.json` are not sent)
 - `.nvmrc` and `.node-version` files in directories that also hold an npm
   manifest or lockfile
 - `stackradar-manifest.json`, including CLI metadata, git commit/ref/branch

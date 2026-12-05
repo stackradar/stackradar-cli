@@ -532,6 +532,115 @@ func TestBundleCommandSkipsGoModFilesWhenScanningInsideTestdata(t *testing.T) {
 	}
 }
 
+func TestBundleCommandBundlesNuGetFiles(t *testing.T) {
+	root := t.TempDir()
+	writeCLIFile(t, root, "Directory.Packages.props", "<Project />\n")
+	writeCLIFile(t, root, "src/Api/Api.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />\n")
+	writeCLIFile(t, root, "src/Api/packages.lock.json", "{\"version\": 1}\n")
+	writeCLIFile(t, root, "src/Api/obj/project.assets.json", "{}\n")
+	writeCLIFile(t, root, "src/Legacy/packages.config", "<packages />\n")
+	writeCLIFile(t, root, "packages/web/package.json", "{}\n")
+	writeCLIFile(t, root, "packages/Tool/Tool.csproj", "<Project />\n")
+	writeCLIFile(t, root, "Directory.Build.props", "<Project />\n")
+	writeCLIFile(t, root, "global.json", "{}\n")
+	outputPath := filepath.Join(t.TempDir(), "stackradar-upload.zip")
+
+	stdout, stderr, err := executeForTest(t, "bundle", "--path", root, "--output", outputPath)
+
+	if err != nil {
+		t.Fatalf("expected bundle command to succeed, got %v", err)
+	}
+
+	if stderr != "" {
+		t.Fatalf("expected no stderr, got %q", stderr)
+	}
+
+	for _, expected := range []string{
+		"Directory.Packages.props (nuget",
+		"src/Api/Api.csproj (nuget",
+		"src/Api/packages.lock.json (nuget",
+		"src/Legacy/packages.config (nuget",
+		"packages/web/package.json (npm",
+		"files: 5",
+	} {
+		if !strings.Contains(stdout, expected) {
+			t.Fatalf("expected bundle output to contain %q, got %q", expected, stdout)
+		}
+	}
+
+	got := readZipFileEntries(t, outputPath)
+	want := map[string]string{
+		"Directory.Packages.props":   "<Project />\n",
+		"packages/web/package.json":  "{}\n",
+		"src/Api/Api.csproj":         "<Project Sdk=\"Microsoft.NET.Sdk\" />\n",
+		"src/Api/packages.lock.json": "{\"version\": 1}\n",
+		"src/Legacy/packages.config": "<packages />\n",
+	}
+
+	for path, contents := range want {
+		if got[path] != contents {
+			t.Fatalf("bundle entry %s = %q, want %q", path, got[path], contents)
+		}
+	}
+
+	if len(got) != len(want)+1 {
+		t.Fatalf("bundle entries = %#v, want the dependency files and the manifest", got)
+	}
+
+	var manifest upload.BundleManifest
+	if err := json.Unmarshal([]byte(got[upload.BundleManifestPath]), &manifest); err != nil {
+		t.Fatalf("decode manifest: %v", err)
+	}
+
+	manifestFiles := make(map[string]string, len(manifest.Files))
+	for _, file := range manifest.Files {
+		manifestFiles[file.Path] = file.Ecosystem
+	}
+
+	wantManifestFiles := map[string]string{
+		"Directory.Packages.props":   "nuget",
+		"packages/web/package.json":  "npm",
+		"src/Api/Api.csproj":         "nuget",
+		"src/Api/packages.lock.json": "nuget",
+		"src/Legacy/packages.config": "nuget",
+	}
+	if len(manifest.Files) != len(wantManifestFiles) || !reflect.DeepEqual(manifestFiles, wantManifestFiles) {
+		t.Fatalf("manifest files = %#v, want %#v", manifest.Files, wantManifestFiles)
+	}
+}
+
+func TestBundleCommandSkipsNuGetFilesWhenScanningInsidePackages(t *testing.T) {
+	repositoryRoot := t.TempDir()
+	writeCLIFile(t, repositoryRoot, "packages/Tool/Tool.csproj", "<Project />\n")
+	writeCLIFile(t, repositoryRoot, "packages/Tool/package.json", "{}\n")
+	scanPath := filepath.Join(repositoryRoot, "packages", "Tool")
+	outputPath := filepath.Join(t.TempDir(), "stackradar-upload.zip")
+
+	stdout, _, err := executeForTest(t, "bundle", "--path", scanPath, "--repository-root", repositoryRoot, "--output", outputPath)
+
+	if err != nil {
+		t.Fatalf("expected bundle command to succeed, got %v", err)
+	}
+
+	if strings.Contains(stdout, "Tool.csproj") {
+		t.Fatalf("expected Tool.csproj under packages to be skipped, got %q", stdout)
+	}
+
+	got := readZipFileEntries(t, outputPath)
+	if len(got) != 2 || got["packages/Tool/package.json"] != "{}\n" {
+		t.Fatalf("bundle entries = %#v, want packages/Tool/package.json and the manifest", got)
+	}
+
+	var manifest upload.BundleManifest
+	if err := json.Unmarshal([]byte(got[upload.BundleManifestPath]), &manifest); err != nil {
+		t.Fatalf("decode manifest: %v", err)
+	}
+
+	if len(manifest.Files) != 1 || manifest.Files[0].Path != "packages/Tool/package.json" || manifest.Files[0].Ecosystem != "npm" {
+		t.Fatalf("manifest files = %#v, want only packages/Tool/package.json", manifest.Files)
+	}
+}
+
 func readZipFileEntries(t *testing.T, zipPath string) map[string]string {
 	t.Helper()
 

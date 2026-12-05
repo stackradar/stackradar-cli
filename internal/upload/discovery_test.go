@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -246,6 +248,162 @@ func TestDiscoverAcceptsARepositoryWithOnlyGoMod(t *testing.T) {
 
 	got := pathsByEcosystem(discovery.Files)
 	want := map[string]string{"go.mod": "golang"}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("discovered files = %#v, want %#v", got, want)
+	}
+}
+
+func TestDiscoverFindsNuGetFiles(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, root, "Directory.Packages.props", "<Project />\n")
+	writeTestFile(t, root, "src/Api/Api.csproj", "<Project />\n")
+	writeTestFile(t, root, "src/Api/packages.lock.json", "{}")
+	writeTestFile(t, root, "src/Lib/Lib.fsproj", "<Project />\n")
+	writeTestFile(t, root, "src/Legacy/Legacy.vbproj", "<Project />\n")
+	writeTestFile(t, root, "src/Legacy/packages.config", "<packages />\n")
+	writeTestFile(t, root, "src/Shared/Shared.CSPROJ", "<Project />\n")
+	writeTestFile(t, root, "src/Shared/packages.Shared.lock.json", "{}")
+	writeTestFile(t, root, "src/Shared/packages.Shared.config", "<packages />\n")
+
+	discovery, err := Discover(DiscoverOptions{Root: root})
+
+	if err != nil {
+		t.Fatalf("expected discovery to succeed, got %v", err)
+	}
+
+	got := pathsByEcosystem(discovery.Files)
+	want := map[string]string{
+		"Directory.Packages.props":             "nuget",
+		"src/Api/Api.csproj":                   "nuget",
+		"src/Api/packages.lock.json":           "nuget",
+		"src/Legacy/Legacy.vbproj":             "nuget",
+		"src/Legacy/packages.config":           "nuget",
+		"src/Lib/Lib.fsproj":                   "nuget",
+		"src/Shared/Shared.CSPROJ":             "nuget",
+		"src/Shared/packages.Shared.config":    "nuget",
+		"src/Shared/packages.Shared.lock.json": "nuget",
+	}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("discovered files = %#v, want %#v", got, want)
+	}
+}
+
+func TestDiscoverSkipsOtherDotNetFiles(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, root, "src/Api/Api.csproj", "<Project />\n")
+	writeTestFile(t, root, "src/Api/obj/project.assets.json", "{}")
+	writeTestFile(t, root, "Directory.Build.props", "<Project />\n")
+	writeTestFile(t, root, "Directory.Build.targets", "<Project />\n")
+	writeTestFile(t, root, "global.json", "{}")
+	writeTestFile(t, root, "nuget.config", "<configuration />\n")
+	writeTestFile(t, root, "App.sln", "\n")
+	writeTestFile(t, root, "packages.json", "{}")
+
+	discovery, err := Discover(DiscoverOptions{Root: root})
+
+	if err != nil {
+		t.Fatalf("expected discovery to succeed, got %v", err)
+	}
+
+	got := paths(discovery.Files)
+	want := []string{"src/Api/Api.csproj"}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("discovered paths = %#v, want %#v", got, want)
+	}
+}
+
+func TestDiscoverSkipsNuGetFilesUnderBuildAndPackagesDirectories(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, root, "src/Api/Api.csproj", "<Project />\n")
+	writeTestFile(t, root, "src/Api/bin/Debug/net8.0/Api.csproj", "<Project />\n")
+	writeTestFile(t, root, "src/Api/obj/packages.lock.json", "{}")
+	writeTestFile(t, root, "packages/Newtonsoft.Json.13.0.3/packages.config", "<packages />\n")
+	writeTestFile(t, root, "packages/Tool/Tool.csproj", "<Project />\n")
+	writeTestFile(t, root, "packages/web/package.json", "{}")
+	writeTestFile(t, root, "bin/composer.json", "{}")
+
+	discovery, err := Discover(DiscoverOptions{Root: root})
+
+	if err != nil {
+		t.Fatalf("expected discovery to succeed, got %v", err)
+	}
+
+	got := pathsByEcosystem(discovery.Files)
+	want := map[string]string{
+		"bin/composer.json":         "composer",
+		"packages/web/package.json": "npm",
+		"src/Api/Api.csproj":        "nuget",
+	}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("discovered files = %#v, want %#v", got, want)
+	}
+}
+
+func TestDiscoverSkipsNuGetFilesWhenScanningInsidePackages(t *testing.T) {
+	repositoryRoot := t.TempDir()
+	writeTestFile(t, repositoryRoot, "packages/Tool/Tool.csproj", "<Project />\n")
+	writeTestFile(t, repositoryRoot, "packages/Tool/package.json", "{}")
+
+	discovery, err := Discover(DiscoverOptions{
+		Root:           filepath.Join(repositoryRoot, "packages", "Tool"),
+		RepositoryRoot: repositoryRoot,
+	})
+
+	if err != nil {
+		t.Fatalf("expected discovery to succeed, got %v", err)
+	}
+
+	got := pathsByEcosystem(discovery.Files)
+	want := map[string]string{"package.json": "npm"}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("discovered files = %#v, want %#v", got, want)
+	}
+}
+
+func TestDiscoverWarnsAboutNuGetFilesWhosePathCannotBeUploaded(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file names cannot contain a backslash on Windows")
+	}
+
+	root := t.TempDir()
+	writeTestFile(t, root, "src/Api/Api.csproj", "<Project />\n")
+	writeTestFile(t, root, "src/Api/Api\\Old.csproj", "<Project />\n")
+
+	discovery, err := Discover(DiscoverOptions{Root: root})
+
+	if err != nil {
+		t.Fatalf("expected discovery to succeed, got %v", err)
+	}
+
+	got := paths(discovery.Files)
+	want := []string{"src/Api/Api.csproj"}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("discovered paths = %#v, want %#v", got, want)
+	}
+
+	if len(discovery.Warnings) != 1 || !strings.Contains(discovery.Warnings[0], "the path cannot be uploaded") {
+		t.Fatalf("warnings = %#v, want one about the path that cannot be uploaded", discovery.Warnings)
+	}
+}
+
+func TestDiscoverAcceptsARepositoryWithOnlyDotNetFiles(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, root, "App.csproj", "<Project />\n")
+
+	discovery, err := Discover(DiscoverOptions{Root: root})
+
+	if err != nil {
+		t.Fatalf("expected discovery to succeed, got %v", err)
+	}
+
+	got := pathsByEcosystem(discovery.Files)
+	want := map[string]string{"App.csproj": "nuget"}
 
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("discovered files = %#v, want %#v", got, want)
