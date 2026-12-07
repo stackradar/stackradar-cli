@@ -641,6 +641,74 @@ func TestBundleCommandSkipsNuGetFilesWhenScanningInsidePackages(t *testing.T) {
 	}
 }
 
+func TestBundleCommandWarnsAboutDirectoryPackagesPropsAboveThePath(t *testing.T) {
+	const nestedProps = `<Project>
+  <Import Project="$([MSBuild]::GetPathOfFileAbove(Directory.Packages.props, $(MSBuildThisFileDirectory)..))" />
+</Project>
+`
+
+	tests := []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{
+			name: "no Directory.Packages.props in the path",
+			files: map[string]string{
+				"Directory.Packages.props": "<Project />\n",
+				"src/App/App.csproj":       "<Project />\n",
+			},
+			want: []string{"src/App/App.csproj"},
+		},
+		{
+			name: "Directory.Packages.props in the path imports the one above",
+			files: map[string]string{
+				"Directory.Packages.props":     "<Project />\n",
+				"src/Directory.Packages.props": nestedProps,
+				"src/App/App.csproj":           "<Project />\n",
+			},
+			want: []string{"src/App/App.csproj", "src/Directory.Packages.props"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			repositoryRoot := t.TempDir()
+			for name, contents := range test.files {
+				writeCLIFile(t, repositoryRoot, name, contents)
+			}
+
+			outputPath := filepath.Join(t.TempDir(), "stackradar-upload.zip")
+
+			stdout, stderr, err := executeForTest(t, "bundle", "--path", filepath.Join(repositoryRoot, "src"), "--repository-root", repositoryRoot, "--output", outputPath)
+
+			if err != nil {
+				t.Fatalf("expected bundle command to succeed, got %v", err)
+			}
+
+			wantStderr := "warning: skipping Directory.Packages.props above --path: \"Directory.Packages.props\" sets the package versions of the .NET projects in this scan; scan from the repository root to include it\n"
+			if stderr != wantStderr {
+				t.Fatalf("stderr = %q, want %q", stderr, wantStderr)
+			}
+
+			if !strings.Contains(stdout, "bundle written.") {
+				t.Fatalf("expected bundle to be written, got %q", stdout)
+			}
+
+			got := readZipFileEntries(t, outputPath)
+			if len(got) != len(test.want)+1 {
+				t.Fatalf("bundle entries = %#v, want %v and the manifest", got, test.want)
+			}
+
+			for _, name := range test.want {
+				if _, ok := got[name]; !ok {
+					t.Fatalf("bundle entries = %#v, want %v and the manifest", got, test.want)
+				}
+			}
+		})
+	}
+}
+
 func readZipFileEntries(t *testing.T, zipPath string) map[string]string {
 	t.Helper()
 

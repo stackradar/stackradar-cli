@@ -273,6 +273,10 @@ func Discover(options DiscoverOptions) (Discovery, error) {
 
 	discovery.Files = append(discovery.Files, filesBesideNPMProjects(nodeVersionFiles, discovery.Files)...)
 
+	if pathPrefix != "" {
+		discovery.Warnings = append(discovery.Warnings, centralPackageFileAboveScanWarnings(options.RepositoryRoot, pathPrefix, discovery.Files)...)
+	}
+
 	sort.Slice(discovery.Files, func(left int, right int) bool {
 		return discovery.Files[left].Path < discovery.Files[right].Path
 	})
@@ -350,11 +354,19 @@ func isNuGetFile(name string) bool {
 		return true
 	}
 
-	if _, ok := nuGetProjectFileExtensions[strings.ToLower(path.Ext(name))]; ok {
+	if isNuGetProjectFile(name) {
 		return true
 	}
 
 	return nuGetPerProjectFileName.MatchString(name)
+}
+
+// isNuGetProjectFile reports whether name is a .csproj, .fsproj or .vbproj
+// file.
+func isNuGetProjectFile(name string) bool {
+	_, ok := nuGetProjectFileExtensions[strings.ToLower(path.Ext(name))]
+
+	return ok
 }
 
 // filesBesideNPMProjects keeps the candidates whose directory holds an npm
