@@ -95,7 +95,7 @@ jobs:
         id: syft
         uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
-          syft-version: v1.57.1
+          syft-version: v1.57.2
 
       - name: Add Syft to PATH
         run: echo "$(dirname "${{ steps.syft.outputs.cmd }}")" >> "$GITHUB_PATH"

@@ -101,7 +101,7 @@ func TestUploadCommandExposesPlannedFlags(t *testing.T) {
 		t.Fatalf("expected no stderr, got %q", stderr)
 	}
 
-	for _, expected := range []string{"<bundle.zip>", "--api-url", "--context-file", "--dry-run", "--token", "--verbose"} {
+	for _, expected := range []string{"<bundle.zip>", "--always-send", "--api-url", "--context-file", "--dry-run", "--token", "--verbose"} {
 		if !strings.Contains(stdout, expected) {
 			t.Fatalf("expected upload help output to contain %q, got %q", expected, stdout)
 		}

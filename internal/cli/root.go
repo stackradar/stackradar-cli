@@ -27,6 +27,7 @@ func NewRootCommand(streams Streams) *cobra.Command {
 	command.AddCommand(newBundleCommand(streams))
 	command.AddCommand(newVersionCommand(streams))
 	command.AddCommand(newUploadCommand(streams))
+	command.AddCommand(newSBOMCommand(streams))
 
 	return command
 }
