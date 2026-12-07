@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -23,6 +24,9 @@ type UploadOptions struct {
 	Integration   string
 	HTTPClient    *http.Client
 	Context       *UploadContext
+	// SkipIfAlreadyReceived asks the server to answer with the existing upload,
+	// instead of taking this bundle, when it already has one from the same CI run attempt.
+	SkipIfAlreadyReceived bool
 }
 
 type UploadContext struct {
@@ -74,6 +78,8 @@ type UploadResult struct {
 	ArtifactID string
 	Status     string
 	URL        string
+	// AlreadyReceived is true when the server already had this bundle, so it was not sent again.
+	AlreadyReceived bool
 }
 
 type initializeUploadPayload struct {
@@ -83,6 +89,9 @@ type initializeUploadPayload struct {
 	Purpose     string                    `json:"purpose,omitempty"`
 	Collection  *CollectionContext        `json:"collection,omitempty"`
 	PullRequest *PullRequestUploadContext `json:"pull_request,omitempty"`
+	// SkipIfAlreadyReceived asks the server to answer with the existing upload
+	// when it already has a bundle from the same CI run.
+	SkipIfAlreadyReceived bool `json:"skip_if_already_received,omitempty"`
 }
 
 type initializeBundlePayload struct {
@@ -106,10 +115,12 @@ type initializeManifestPayload struct {
 }
 
 type initializeUploadResponse struct {
-	UploadID   string       `json:"upload_id"`
-	ArtifactID string       `json:"artifact_id"`
-	Status     string       `json:"status"`
-	Upload     uploadTarget `json:"upload"`
+	UploadID        string        `json:"upload_id"`
+	ArtifactID      string        `json:"artifact_id"`
+	Status          string        `json:"status"`
+	URL             string        `json:"url"`
+	AlreadyReceived bool          `json:"already_received"`
+	Upload          *uploadTarget `json:"upload"`
 }
 
 type uploadTarget struct {
@@ -150,22 +161,34 @@ func InspectBundle(bundlePath string) (BundleMetadata, error) {
 }
 
 func uploadBundleBytes(options UploadOptions, bundle []byte) (UploadResult, error) {
-	client := options.HTTPClient
-	if client == nil {
-		client = http.DefaultClient
-	}
+	client := httpClient(options.HTTPClient)
 
 	initialized, err := initializeUpload(client, options, bundle)
 	if err != nil {
 		return UploadResult{}, err
 	}
 
-	stored, err := storeBundle(client, initialized.Upload, bundle, userAgent(options))
+	if initialized.AlreadyReceived {
+		return UploadResult{
+			UploadID:        initialized.UploadID,
+			ArtifactID:      initialized.ArtifactID,
+			Status:          initialized.Status,
+			URL:             initialized.URL,
+			AlreadyReceived: true,
+		}, nil
+	}
+
+	stored, err := putSignedZip(client, *initialized.Upload, bundle, userAgent(options), "upload bundle")
 	if err != nil {
 		return UploadResult{}, err
 	}
 
-	return UploadResult(stored), nil
+	return UploadResult{
+		UploadID:   stored.UploadID,
+		ArtifactID: stored.ArtifactID,
+		Status:     stored.Status,
+		URL:        stored.URL,
+	}, nil
 }
 
 func initializeUpload(client *http.Client, options UploadOptions, bundle []byte) (initializeUploadResponse, error) {
@@ -182,7 +205,8 @@ func initializeUpload(client *http.Client, options UploadOptions, bundle []byte)
 			Version:     options.ClientVersion,
 			Integration: options.Integration,
 		},
-		Manifest: initializeManifestPayload(manifest),
+		Manifest:              initializeManifestPayload(manifest),
+		SkipIfAlreadyReceived: options.SkipIfAlreadyReceived,
 	}
 	if options.Context != nil {
 		payload.Purpose = options.Context.Purpose
@@ -195,70 +219,99 @@ func initializeUpload(client *http.Client, options UploadOptions, bundle []byte)
 		return initializeUploadResponse{}, err
 	}
 
-	request, err := http.NewRequest(http.MethodPost, initializeUploadURL(options.APIURL), bytes.NewReader(body))
-	if err != nil {
-		return initializeUploadResponse{}, err
-	}
-	request.Header.Set("Authorization", "Bearer "+options.Token)
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Accept", "application/json")
-	request.Header.Set("User-Agent", userAgent(options))
-
-	response, err := client.Do(request)
-	if err != nil {
-		return initializeUploadResponse{}, err
-	}
-	defer func() {
-		_ = response.Body.Close()
-	}()
-
-	if response.StatusCode != http.StatusCreated {
-		return initializeUploadResponse{}, responseError("initialize upload", response)
+	accepted := []int{http.StatusCreated}
+	if options.SkipIfAlreadyReceived {
+		accepted = append(accepted, http.StatusOK)
 	}
 
 	var decoded initializeUploadResponse
-	if err := json.NewDecoder(response.Body).Decode(&decoded); err != nil {
+	status, err := postJSON(client, apiURL(options.APIURL, evidenceUploadsPath), options.Token, userAgent(options), body, &decoded, "initialize upload", accepted...)
+	if err != nil {
 		return initializeUploadResponse{}, err
 	}
 
-	if strings.ToUpper(decoded.Upload.Method) != http.MethodPut {
-		return initializeUploadResponse{}, fmt.Errorf("initialize upload returned unsupported upload method %q", decoded.Upload.Method)
+	// Only an explicit already_received answer skips the bundle; any other 200 is an error.
+	if status == http.StatusOK {
+		if !decoded.AlreadyReceived || decoded.UploadID == "" {
+			return initializeUploadResponse{}, fmt.Errorf("initialize upload returned HTTP 200 without an existing upload")
+		}
+
+		return decoded, nil
 	}
-	if decoded.Upload.URL == "" {
-		return initializeUploadResponse{}, fmt.Errorf("initialize upload did not return an upload URL")
+	if decoded.AlreadyReceived {
+		return initializeUploadResponse{}, fmt.Errorf("initialize upload returned HTTP %d for an upload it already received", status)
+	}
+
+	if err := checkUploadTarget("initialize upload", decoded.Upload); err != nil {
+		return initializeUploadResponse{}, err
 	}
 
 	return decoded, nil
 }
 
-func storeBundle(client *http.Client, target uploadTarget, bundle []byte, userAgent string) (storeUploadResponse, error) {
-	request, err := http.NewRequest(http.MethodPut, target.URL, bytes.NewReader(bundle))
+// postJSON sends body to url with a bearer credential and decodes the answer
+// into decoded when its status is one of accepted. It returns that status.
+func postJSON(client *http.Client, url string, credential string, userAgent string, body []byte, decoded any, operation string, accepted ...int) (int, error) {
+	request, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return 0, err
+	}
+	request.Header.Set("Authorization", "Bearer "+credential)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("User-Agent", userAgent)
+
+	return send(client, request, decoded, operation, accepted...)
+}
+
+func send(client *http.Client, request *http.Request, decoded any, operation string, accepted ...int) (int, error) {
+	response, err := client.Do(request)
+	if err != nil {
+		return 0, err
+	}
+	defer func() {
+		_ = response.Body.Close()
+	}()
+
+	if !slices.Contains(accepted, response.StatusCode) {
+		return 0, responseError(operation, response)
+	}
+
+	if err := json.NewDecoder(response.Body).Decode(decoded); err != nil {
+		return 0, fmt.Errorf("%s: decode response: %w", operation, err)
+	}
+
+	return response.StatusCode, nil
+}
+
+func checkUploadTarget(operation string, target *uploadTarget) error {
+	if target == nil || target.URL == "" {
+		return fmt.Errorf("%s did not return an upload URL", operation)
+	}
+	if strings.ToUpper(target.Method) != http.MethodPut {
+		return fmt.Errorf("%s returned unsupported upload method %q", operation, target.Method)
+	}
+
+	return nil
+}
+
+// putSignedZip sends a zip to the signed URL an initialise call returned.
+func putSignedZip(client *http.Client, target uploadTarget, body []byte, userAgent string, operation string) (storeUploadResponse, error) {
+	request, err := http.NewRequest(http.MethodPut, target.URL, bytes.NewReader(body))
 	if err != nil {
 		return storeUploadResponse{}, err
 	}
 	request.Header.Set("Content-Type", bundleContentType)
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", userAgent)
-	request.ContentLength = int64(len(bundle))
+	request.ContentLength = int64(len(body))
 
 	for name, value := range target.Headers {
 		request.Header.Set(name, value)
 	}
 
-	response, err := client.Do(request)
-	if err != nil {
-		return storeUploadResponse{}, err
-	}
-	defer func() {
-		_ = response.Body.Close()
-	}()
-
-	if response.StatusCode != http.StatusAccepted {
-		return storeUploadResponse{}, responseError("upload bundle", response)
-	}
-
 	var decoded storeUploadResponse
-	if err := json.NewDecoder(response.Body).Decode(&decoded); err != nil {
+	if _, err := send(client, request, &decoded, operation, http.StatusAccepted); err != nil {
 		return storeUploadResponse{}, err
 	}
 
@@ -269,13 +322,18 @@ func userAgent(options UploadOptions) string {
 	return options.ClientName + "/" + options.ClientVersion
 }
 
-func initializeUploadURL(apiURL string) string {
-	base := strings.TrimRight(apiURL, "/")
+const (
+	defaultAPIURL       = "https://stackradar.com"
+	evidenceUploadsPath = "/api/ingestions/evidence-uploads"
+)
+
+func apiURL(base string, path string) string {
+	base = strings.TrimRight(base, "/")
 	if base == "" {
-		base = "https://stackradar.com"
+		base = defaultAPIURL
 	}
 
-	return base + "/api/ingestions/evidence-uploads"
+	return base + path
 }
 
 func responseError(operation string, response *http.Response) error {
