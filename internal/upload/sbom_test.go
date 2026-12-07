@@ -448,3 +448,78 @@ func TestCollectSBOMFilesReportsAGlobMatchItCannotRead(t *testing.T) {
 		t.Fatalf("error = %v, want the dangling match named", err)
 	}
 }
+
+func TestCollectSBOMFilesFindsFormatFieldsPastTheHead(t *testing.T) {
+	padding := `[{"name":"` + strings.Repeat("x", 64<<10) + `"}]`
+	root := t.TempDir()
+	// Sorted keys put components before specVersion and packages before spdxVersion.
+	writeTestFile(t, root, "sorted/app.cdx.json", `{"bomFormat":"CycloneDX","components":`+padding+`,"specVersion":"1.6"}`)
+	writeTestFile(t, root, "sorted/app.spdx.json", `{"SPDXID":"SPDXRef-DOCUMENT","packages":`+padding+`,"spdxVersion":"SPDX-2.3"}`)
+	writeTestFile(t, root, "sorted/nested.json", `{"data":`+padding+`,"fixture":{"spdxVersion":"SPDX-2.3"}}`)
+	writeTestFile(t, root, "sorted/broken.json", `{"data":`+padding+`,"spdxVersion":"SPDX-2.3"`)
+	writeTestFile(t, root, "old.spdx.json", `{"packages":`+padding+`,"spdxVersion":"SPDX-2.1"}`)
+
+	files, err := CollectSBOMFiles([]string{filepath.Join(root, "sorted")})
+	if err != nil {
+		t.Fatalf("CollectSBOMFiles: %v", err)
+	}
+	got := make([]string, 0, len(files))
+	for _, file := range files {
+		got = append(got, filepath.Base(file.Path)+" "+file.Format)
+	}
+	want := []string{"app.cdx.json CycloneDX 1.6", "app.spdx.json SPDX 2.3"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("files = %q, want %q", got, want)
+	}
+
+	if _, err := CollectSBOMFiles([]string{filepath.Join(root, "sorted", "app.cdx.json")}); err != nil {
+		t.Fatalf("expected the named file to be accepted, got %v", err)
+	}
+	if _, err := CollectSBOMFiles([]string{filepath.Join(root, "old.spdx.json")}); err == nil || !strings.Contains(err.Error(), "old.spdx.json is SPDX 2.1") {
+		t.Fatalf("error = %v, want the unsupported version", err)
+	}
+}
+
+func TestCollectSBOMFilesTakesAFileReachedTwiceOnce(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, root, "app.spdx.json", testSPDX23)
+	if err := os.Symlink(filepath.Join(root, "app.spdx.json"), filepath.Join(root, "link.spdx.json")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	files, err := CollectSBOMFiles([]string{filepath.Join(root, "app.spdx.json"), filepath.Join(root, "link.spdx.json")})
+	if err != nil {
+		t.Fatalf("CollectSBOMFiles: %v", err)
+	}
+	if len(files) != 1 || filepath.Base(files[0].Path) != "app.spdx.json" {
+		t.Fatalf("files = %+v, want app.spdx.json once", files)
+	}
+}
+
+func TestSBOMUploadsRefuseAFileThatGrewPastTheLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.spdx.json")
+	writeTestFile(t, filepath.Dir(path), filepath.Base(path), testSPDX23)
+	files, err := CollectSBOMFiles([]string{path})
+	if err != nil {
+		t.Fatalf("CollectSBOMFiles: %v", err)
+	}
+	if err := os.Truncate(path, MaxSBOMFileBytes+1); err != nil {
+		t.Fatalf("truncate: %v", err)
+	}
+	want := "app.spdx.json is over 50.0 MiB; an SBOM file can be at most 50.0 MiB"
+
+	if _, err := BuildSBOMZip(files); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("zip error = %v, want %q", err, want)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		t.Errorf("unexpected request %s %s", request.Method, request.URL.Path)
+		writer.WriteHeader(http.StatusTeapot)
+	}))
+	defer server.Close()
+
+	_, err = UploadSBOMWithIngestKey(IngestKeySBOMUploadOptions{IngestURL: server.URL, IngestKey: "k", Stream: "web", File: files[0]})
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("ingest key error = %v, want %q", err, want)
+	}
+}

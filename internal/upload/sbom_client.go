@@ -3,17 +3,17 @@ package upload
 import (
 	"bytes"
 	"encoding/json"
-	"io"
 	"mime/multipart"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 )
 
 const (
+	// DefaultIngestURL is where Ingest Key uploads go unless told otherwise.
+	DefaultIngestURL = "https://ingest.stackradar.com"
+
 	sbomUploadsPath       = "/api/ingestions/sbom-uploads"
-	defaultIngestURL      = "https://ingest.stackradar.com"
 	ingestSBOMUploadsPath = "/v1/sbom-uploads"
 )
 
@@ -102,7 +102,11 @@ func UploadSBOMWithIngestKey(options IngestKeySBOMUploadOptions) (SBOMUploadResu
 	if err != nil {
 		return SBOMUploadResult{}, err
 	}
-	if err := copyFile(part, options.File.Path); err != nil {
+	contents, err := readSBOMFile(options.File.Path)
+	if err != nil {
+		return SBOMUploadResult{}, err
+	}
+	if _, err := part.Write(contents); err != nil {
 		return SBOMUploadResult{}, err
 	}
 	if err := writer.Close(); err != nil {
@@ -111,7 +115,7 @@ func UploadSBOMWithIngestKey(options IngestKeySBOMUploadOptions) (SBOMUploadResu
 
 	base := strings.TrimRight(options.IngestURL, "/")
 	if base == "" {
-		base = defaultIngestURL
+		base = DefaultIngestURL
 	}
 	request, err := http.NewRequest(http.MethodPost, base+ingestSBOMUploadsPath, &body)
 	if err != nil {
@@ -130,20 +134,6 @@ func UploadSBOMWithIngestKey(options IngestKeySBOMUploadOptions) (SBOMUploadResu
 	}
 
 	return SBOMUploadResult{UploadID: decoded.UploadID}, nil
-}
-
-func copyFile(destination io.Writer, path string) error {
-	file, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = file.Close()
-	}()
-
-	_, err = io.Copy(destination, file)
-
-	return err
 }
 
 func httpClient(client *http.Client) *http.Client {

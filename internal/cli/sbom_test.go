@@ -387,7 +387,7 @@ func TestSBOMUploadCommandDryRunNamesTheRoute(t *testing.T) {
 		want string
 	}{
 		{name: "token", env: map[string]string{uploadTokenEnv: "secret"}, args: []string{"--api-url", "https://stackradar.test"}, want: "  credential: token\n  api_url: https://stackradar.test\n"},
-		{name: "ingest key", env: map[string]string{ingestKeyEnv: "secret", ingestURLEnv: "https://ingest.stackradar.test"}, want: "  credential: ingest key\n  ingest_url: https://ingest.stackradar.test\n"},
+		{name: "ingest key", env: map[string]string{ingestKeyEnv: "secret", ingestURLEnv: "https://ingest.stackradar.test"}, want: "  file_count: 1\n  credential: ingest key\n  ingest_url: https://ingest.stackradar.test\n"},
 	}
 
 	for _, test := range tests {
@@ -403,6 +403,9 @@ func TestSBOMUploadCommandDryRunNamesTheRoute(t *testing.T) {
 			}
 			if !strings.Contains(stdout, test.want) || strings.Contains(stdout, "secret") {
 				t.Fatalf("stdout = %q, want it to contain %q and no credential", stdout, test.want)
+			}
+			if hasZip := strings.Contains(stdout, "zip_sha256:"); hasZip != (test.name == "token") {
+				t.Fatalf("stdout = %q, want zip lines only for a token upload", stdout)
 			}
 		})
 	}
@@ -432,6 +435,49 @@ func TestResolveSBOMStream(t *testing.T) {
 	t.Setenv(githubRepositoryEnv, "acme/")
 	if _, err := resolveSBOMStream(""); err != ErrSBOMStreamRequired {
 		t.Fatalf("error = %v, want ErrSBOMStreamRequired", err)
+	}
+}
+
+func TestUploadCommandWarnsWhenTheReceivedUploadIsPending(t *testing.T) {
+	bundlePath := filepath.Join(t.TempDir(), "stackradar-upload.zip")
+	writeUploadBundleForCLITest(t, bundlePath)
+
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(writer, `{"upload_id":"run-1","artifact_id":"artifact-1","status":"upload_pending","already_received":true,"upload":null}`)
+	}))
+	defer server.Close()
+
+	stdout, stderr, err := executeForTest(t, "upload", bundlePath, "--token", "t", "--api-url", server.URL)
+	if err != nil {
+		t.Fatalf("expected the upload to succeed, got %v (stderr %q)", err, stderr)
+	}
+	if !strings.HasPrefix(stdout, "Bundle already received:\n") || !strings.Contains(stdout, "  status: upload_pending\n") {
+		t.Fatalf("stdout = %q, want the pending upload reported", stdout)
+	}
+	if want := "warning: another job of this CI run started this upload and has not sent its bundle yet; if that job fails, no bundle is stored for this run\n"; stderr != want {
+		t.Fatalf("stderr = %q, want %q", stderr, want)
+	}
+}
+
+func TestUploadCommandAlwaysSendLeavesOutTheOptIn(t *testing.T) {
+	bundlePath := filepath.Join(t.TempDir(), "stackradar-upload.zip")
+	writeUploadBundleForCLITest(t, bundlePath)
+
+	var body []byte
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		body, _ = io.ReadAll(request.Body)
+		writer.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(writer, `{"message":"stop here"}`)
+	}))
+	defer server.Close()
+
+	_, _, err := executeForTest(t, "upload", bundlePath, "--token", "t", "--api-url", server.URL, "--always-send")
+	if err == nil || !strings.Contains(err.Error(), "stop here") {
+		t.Fatalf("error = %v, want the server message", err)
+	}
+	if bytes.Contains(body, []byte("skip_if_already_received")) {
+		t.Fatalf("expected no opt-in, got %s", body)
 	}
 }
 

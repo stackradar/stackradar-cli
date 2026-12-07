@@ -17,12 +17,13 @@ const (
 	ingestKeyEnv        = "STACKRADAR_INGEST_KEY"
 	ingestURLEnv        = "STACKRADAR_INGEST_URL"
 	githubRepositoryEnv = "GITHUB_REPOSITORY"
-	defaultIngestURL    = "https://ingest.stackradar.com"
 )
 
 var (
+	// ErrSBOMCredentialRequired is returned when sbom upload finds neither a token nor an Ingest Key.
 	ErrSBOMCredentialRequired = errors.New("an upload credential is required; pass --token, or set STACKRADAR_TOKEN or STACKRADAR_INGEST_KEY")
-	ErrSBOMStreamRequired     = errors.New("a stream name is required; pass --stream")
+	// ErrSBOMStreamRequired is returned when sbom upload has no stream name and cannot default one.
+	ErrSBOMStreamRequired = errors.New("a stream name is required; pass --stream")
 )
 
 type sbomCredential struct {
@@ -62,7 +63,7 @@ and replaces the stream's packages with those of the files.
 
 With a token (--token or STACKRADAR_TOKEN), such as a GitHub Actions OIDC token,
 all files are sent together as one upload. With STACKRADAR_INGEST_KEY, one file
-is sent.`,
+is sent. When both are set, the token is used.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			files, err := upload.CollectSBOMFiles(args)
@@ -87,20 +88,24 @@ is sent.`,
 			}
 
 			if dryRun {
-				zip, err := upload.BuildSBOMZip(files)
-				if err != nil {
-					return err
-				}
-
-				return writeSBOMDryRunReport(streams.Out, sbomDryRun{
+				run := sbomDryRun{
 					stream:     resolvedStream,
 					files:      files,
-					zip:        zip,
 					credential: credential,
 					hasCred:    credentialErr == nil,
 					apiURL:     apiURL,
 					ingestURL:  ingestURL,
-				})
+				}
+				// An Ingest Key upload sends the file itself, so only a token upload builds a zip.
+				if !credential.ingestKey {
+					zip, err := upload.BuildSBOMZip(files)
+					if err != nil {
+						return err
+					}
+					run.zip = &zip
+				}
+
+				return writeSBOMDryRunReport(streams.Out, run)
 			}
 
 			if credentialErr != nil {
@@ -146,7 +151,7 @@ is sent.`,
 	}
 
 	command.Flags().StringVar(&apiURL, "api-url", "https://stackradar.com", "StackRadar API base URL, used with a token")
-	command.Flags().StringVar(&ingestURL, "ingest-url", defaultIngestURL, "StackRadar ingest base URL, used with an Ingest Key; defaults to STACKRADAR_INGEST_URL when set")
+	command.Flags().StringVar(&ingestURL, "ingest-url", upload.DefaultIngestURL, "StackRadar ingest base URL, used with an Ingest Key; defaults to STACKRADAR_INGEST_URL when set")
 	command.Flags().StringVar(&token, "token", "", "Upload authentication token; defaults to STACKRADAR_TOKEN")
 	command.Flags().StringVar(&stream, "stream", "", "Stream name; defaults to the repository name from GITHUB_REPOSITORY")
 	command.Flags().BoolVar(&dryRun, "dry-run", false, "Check the files and print what would be uploaded without uploading")
@@ -207,7 +212,7 @@ func writeSBOMUploadReport(writer io.Writer, result upload.SBOMUploadResult, str
 type sbomDryRun struct {
 	stream     string
 	files      []upload.SBOMFile
-	zip        upload.SBOMZip
+	zip        *upload.SBOMZip
 	credential sbomCredential
 	hasCred    bool
 	apiURL     string
@@ -223,11 +228,13 @@ func writeSBOMDryRunReport(writer io.Writer, run sbomDryRun) error {
 	for _, file := range run.files {
 		lines = append(lines, fmt.Sprintf("    - %s (%s, %s)", file.Path, file.Format, formatBytes(file.SizeBytes)))
 	}
-	lines = append(lines,
-		fmt.Sprintf("  file_count: %d", len(run.files)),
-		"  zip_size: "+formatBytes(run.zip.SizeBytes),
-		"  zip_sha256: "+run.zip.SHA256,
-	)
+	lines = append(lines, fmt.Sprintf("  file_count: %d", len(run.files)))
+	if run.zip != nil {
+		lines = append(lines,
+			"  zip_size: "+formatBytes(run.zip.SizeBytes),
+			"  zip_sha256: "+run.zip.SHA256,
+		)
+	}
 
 	switch {
 	case !run.hasCred:

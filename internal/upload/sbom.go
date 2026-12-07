@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -109,9 +110,9 @@ var ErrNoSBOMFiles = errors.New("no SBOM files to upload")
 // CollectSBOMFiles expands files, folders and globs into the SBOM files to
 // upload. A folder contributes its top-level .json files that are SBOMs, and a
 // glob its matches that are SBOMs; a file named directly must be one. A file
-// reached more than once is taken once.
+// reached more than once, under any path, is taken once.
 func CollectSBOMFiles(arguments []string) ([]SBOMFile, error) {
-	collector := sbomCollector{seen: map[string]struct{}{}}
+	var collector sbomCollector
 	for _, argument := range arguments {
 		if err := collector.add(argument); err != nil {
 			return nil, err
@@ -138,7 +139,8 @@ func CollectSBOMFiles(arguments []string) ([]SBOMFile, error) {
 
 type sbomCollector struct {
 	files []SBOMFile
-	seen  map[string]struct{}
+	// infos holds the os.Stat result of each file, for os.SameFile.
+	infos []os.FileInfo
 }
 
 func (collector *sbomCollector) add(argument string) error {
@@ -268,14 +270,12 @@ func (collector *sbomCollector) accept(path string, info os.FileInfo, sniff SBOM
 		return fmt.Errorf("%s is %s; an SBOM file can be at most %s", path, formatMiB(info.Size()), formatMiB(MaxSBOMFileBytes))
 	}
 
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return err
+	for _, seen := range collector.infos {
+		if os.SameFile(seen, info) {
+			return nil
+		}
 	}
-	if _, duplicate := collector.seen[absolute]; duplicate {
-		return nil
-	}
-	collector.seen[absolute] = struct{}{}
+	collector.infos = append(collector.infos, info)
 
 	collector.files = append(collector.files, SBOMFile{
 		Path:      path,
@@ -300,7 +300,39 @@ func sniffSBOMFile(path string) (SBOMSniff, error) {
 		return SBOMSniff{}, fmt.Errorf("read %s: %w", path, err)
 	}
 
-	return SniffSBOM(head), nil
+	sniff := SniffSBOM(head)
+	if sniff.Status != SBOMUnknown || len(head) < sbomSniffBytes {
+		return sniff, nil
+	}
+
+	// JSON keys can come in any order, so a longer document's markers may sit past the head.
+	trimmed := bytes.TrimLeft(head, "\uFEFF \t\r\n")
+	if !bytes.HasPrefix(trimmed, []byte("{")) {
+		return sniff, nil
+	}
+
+	return sniffTopLevelFields(io.MultiReader(bytes.NewReader(trimmed), io.LimitReader(file, MaxSBOMFileBytes))), nil
+}
+
+// sniffTopLevelFields applies SniffSBOM to the top-level format fields of a
+// whole JSON document. A document that does not decode is SBOMUnknown.
+func sniffTopLevelFields(document io.Reader) SBOMSniff {
+	var fields struct {
+		Context     json.RawMessage `json:"@context,omitempty"`
+		BOMFormat   json.RawMessage `json:"bomFormat,omitempty"`
+		SpecVersion json.RawMessage `json:"specVersion,omitempty"`
+		SPDXVersion json.RawMessage `json:"spdxVersion,omitempty"`
+	}
+	if err := json.NewDecoder(document).Decode(&fields); err != nil {
+		return SBOMSniff{Status: SBOMUnknown}
+	}
+
+	summary, err := json.Marshal(fields)
+	if err != nil {
+		return SBOMSniff{Status: SBOMUnknown}
+	}
+
+	return SniffSBOM(summary)
 }
 
 func hasGlobMeta(path string) bool {
@@ -342,14 +374,10 @@ func buildSBOMZip(files []SBOMFile, maxZipBytes int64) (SBOMZip, error) {
 	writer := zip.NewWriter(&buffer)
 	for _, name := range sortedNames {
 		file := entries[name]
-		contents, err := os.ReadFile(file.Path)
+		contents, err := readSBOMFile(file.Path)
 		if err != nil {
 			_ = writer.Close()
 			return SBOMZip{}, err
-		}
-		if int64(len(contents)) > MaxSBOMFileBytes {
-			_ = writer.Close()
-			return SBOMZip{}, fmt.Errorf("%s is %s; an SBOM file can be at most %s", file.Path, formatMiB(int64(len(contents))), formatMiB(MaxSBOMFileBytes))
 		}
 		if err := addBundleEntry(writer, name, contents); err != nil {
 			_ = writer.Close()
@@ -373,6 +401,36 @@ func buildSBOMZip(files []SBOMFile, maxZipBytes int64) (SBOMZip, error) {
 		SHA256:    hex.EncodeToString(sum[:]),
 		Entries:   entries,
 	}, nil
+}
+
+// readSBOMFile reads a collected file again, without reading past the size
+// limit, since the file can change after it was collected.
+func readSBOMFile(path string) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = file.Close()
+	}()
+
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+
+	contents, err := io.ReadAll(io.LimitReader(file, MaxSBOMFileBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	if int64(len(contents)) > MaxSBOMFileBytes {
+		return nil, fmt.Errorf("%s is over %s; an SBOM file can be at most %s", path, formatMiB(MaxSBOMFileBytes), formatMiB(MaxSBOMFileBytes))
+	}
+
+	return contents, nil
 }
 
 func sbomEntryNames(files []SBOMFile) []string {

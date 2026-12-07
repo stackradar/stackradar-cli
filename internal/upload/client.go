@@ -24,6 +24,9 @@ type UploadOptions struct {
 	Integration   string
 	HTTPClient    *http.Client
 	Context       *UploadContext
+	// SkipIfAlreadyReceived asks the server to answer with the existing upload,
+	// instead of taking this bundle, when it already has one from the same CI run attempt.
+	SkipIfAlreadyReceived bool
 }
 
 type UploadContext struct {
@@ -88,7 +91,7 @@ type initializeUploadPayload struct {
 	PullRequest *PullRequestUploadContext `json:"pull_request,omitempty"`
 	// SkipIfAlreadyReceived asks the server to answer with the existing upload
 	// when it already has a bundle from the same CI run.
-	SkipIfAlreadyReceived bool `json:"skip_if_already_received"`
+	SkipIfAlreadyReceived bool `json:"skip_if_already_received,omitempty"`
 }
 
 type initializeBundlePayload struct {
@@ -203,7 +206,7 @@ func initializeUpload(client *http.Client, options UploadOptions, bundle []byte)
 			Integration: options.Integration,
 		},
 		Manifest:              initializeManifestPayload(manifest),
-		SkipIfAlreadyReceived: true,
+		SkipIfAlreadyReceived: options.SkipIfAlreadyReceived,
 	}
 	if options.Context != nil {
 		payload.Purpose = options.Context.Purpose
@@ -216,8 +219,13 @@ func initializeUpload(client *http.Client, options UploadOptions, bundle []byte)
 		return initializeUploadResponse{}, err
 	}
 
+	accepted := []int{http.StatusCreated}
+	if options.SkipIfAlreadyReceived {
+		accepted = append(accepted, http.StatusOK)
+	}
+
 	var decoded initializeUploadResponse
-	status, err := postJSON(client, apiURL(options.APIURL, evidenceUploadsPath), options.Token, userAgent(options), body, &decoded, "initialize upload", http.StatusCreated, http.StatusOK)
+	status, err := postJSON(client, apiURL(options.APIURL, evidenceUploadsPath), options.Token, userAgent(options), body, &decoded, "initialize upload", accepted...)
 	if err != nil {
 		return initializeUploadResponse{}, err
 	}

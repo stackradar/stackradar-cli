@@ -18,6 +18,8 @@ const (
 	uploadTokenEnv       = "STACKRADAR_TOKEN"
 	integrationEnv       = "STACKRADAR_INTEGRATION"
 	maxIntegrationLength = 200
+	// uploadPendingStatus is the status of an upload whose bundle has not arrived yet.
+	uploadPendingStatus = "upload_pending"
 )
 
 var ErrUploadTokenRequired = errors.New("upload token is required; pass --token or set STACKRADAR_TOKEN")
@@ -28,6 +30,7 @@ func newUploadCommand(streams Streams) *cobra.Command {
 	var dryRun bool
 	var verbose bool
 	var contextFile string
+	var alwaysSend bool
 
 	command := &cobra.Command{
 		Use:   "upload <bundle.zip>",
@@ -73,9 +76,17 @@ func newUploadCommand(streams Streams) *cobra.Command {
 				ClientVersion: buildinfo.Current().Version,
 				Integration:   resolveIntegration(),
 				Context:       uploadContext,
+
+				SkipIfAlreadyReceived: !alwaysSend,
 			})
 			if err != nil {
 				return err
+			}
+
+			if result.AlreadyReceived && result.Status == uploadPendingStatus {
+				if _, err := fmt.Fprintln(streams.Err, "warning: another job of this CI run started this upload and has not sent its bundle yet; if that job fails, no bundle is stored for this run"); err != nil {
+					return err
+				}
 			}
 
 			return writeUploadReport(streams.Out, result)
@@ -87,6 +98,7 @@ func newUploadCommand(streams Streams) *cobra.Command {
 	command.Flags().BoolVar(&dryRun, "dry-run", false, "Validate the bundle and print upload metadata without uploading")
 	command.Flags().BoolVar(&verbose, "verbose", false, "Enable verbose diagnostic output")
 	command.Flags().StringVar(&contextFile, "context-file", "", "Path to additional upload context JSON")
+	command.Flags().BoolVar(&alwaysSend, "always-send", false, "Send the bundle even when StackRadar already has one from the same CI run attempt")
 
 	return command
 }

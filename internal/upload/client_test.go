@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -167,6 +168,8 @@ func TestUploadBundleInitializesAndStoresBundle(t *testing.T) {
 		ClientVersion: "dev",
 		Integration:   "stackradar-action@v1",
 		HTTPClient:    server.Client(),
+
+		SkipIfAlreadyReceived: true,
 	})
 
 	if err != nil {
@@ -476,11 +479,12 @@ func assertRequestHeader(t *testing.T, request *http.Request, name string, value
 func TestUploadBundleSkipsTheBundleTheServerAlreadyReceived(t *testing.T) {
 	bundlePath := writeClientTestBundle(t)
 
-	stored := false
+	var unexpected atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.URL.Path != "/api/ingestions/evidence-uploads" {
-			stored = true
-			t.Fatalf("unexpected request %s %s", request.Method, request.URL.Path)
+			unexpected.Add(1)
+			writer.WriteHeader(http.StatusNotFound)
+			return
 		}
 
 		var payload map[string]any
@@ -496,12 +500,12 @@ func TestUploadBundleSkipsTheBundleTheServerAlreadyReceived(t *testing.T) {
 	}))
 	defer server.Close()
 
-	result, err := UploadBundle(UploadOptions{APIURL: server.URL, Token: "t", BundlePath: bundlePath, ClientName: "stackradar-cli", ClientVersion: "dev"})
+	result, err := UploadBundle(UploadOptions{APIURL: server.URL, Token: "t", BundlePath: bundlePath, ClientName: "stackradar-cli", ClientVersion: "dev", SkipIfAlreadyReceived: true})
 	if err != nil {
 		t.Fatalf("expected upload to succeed, got %v", err)
 	}
-	if stored {
-		t.Fatal("expected no bundle upload")
+	if got := unexpected.Load(); got != 0 {
+		t.Fatalf("expected only the initialize request, got %d more", got)
 	}
 	want := UploadResult{UploadID: "run-1", ArtifactID: "artifact-1", Status: "completed", URL: "https://stackradar.com/x", AlreadyReceived: true}
 	if result != want {
@@ -554,11 +558,34 @@ func TestUploadBundleRefusesAnAmbiguousInitializeAnswer(t *testing.T) {
 			}))
 			defer server.Close()
 
-			_, err := UploadBundle(UploadOptions{APIURL: server.URL, Token: "t", BundlePath: bundlePath})
+			_, err := UploadBundle(UploadOptions{APIURL: server.URL, Token: "t", BundlePath: bundlePath, SkipIfAlreadyReceived: true})
 			if err == nil || err.Error() != test.want {
 				t.Fatalf("error = %v, want %q", err, test.want)
 			}
 		})
+	}
+}
+
+func TestUploadBundleWithoutTheOptInRefusesAnAlreadyReceivedAnswer(t *testing.T) {
+	bundlePath := writeClientTestBundle(t)
+
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		var payload map[string]any
+		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+			t.Errorf("decode initialize payload: %v", err)
+		}
+		if _, ok := payload["skip_if_already_received"]; ok {
+			t.Errorf("expected no skip_if_already_received, got %#v", payload["skip_if_already_received"])
+		}
+
+		writer.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(writer, `{"upload_id":"run-1","status":"succeeded","already_received":true,"upload":null}`)
+	}))
+	defer server.Close()
+
+	_, err := UploadBundle(UploadOptions{APIURL: server.URL, Token: "t", BundlePath: bundlePath})
+	if err == nil || err.Error() != "initialize upload failed with HTTP 200" {
+		t.Fatalf("error = %v, want the 200 refused", err)
 	}
 }
 
