@@ -115,7 +115,11 @@ func resolveIntegration() string {
 }
 
 func writeUploadReport(writer io.Writer, result upload.UploadResult) error {
-	if _, err := fmt.Fprintln(writer, "Bundle uploaded:"); err != nil {
+	header := "Bundle uploaded:"
+	if result.AlreadyReceived {
+		header = "Bundle already received:"
+	}
+	if _, err := fmt.Fprintln(writer, header); err != nil {
 		return err
 	}
 	if _, err := fmt.Fprintf(writer, "  upload_id: %s\n", result.UploadID); err != nil {

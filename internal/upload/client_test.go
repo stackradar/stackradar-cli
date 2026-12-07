@@ -73,6 +73,9 @@ func TestUploadBundleInitializesAndStoresBundle(t *testing.T) {
 			if payload.Manifest.SchemaVersion != 1 {
 				t.Fatalf("manifest schema version = %d, want 1", payload.Manifest.SchemaVersion)
 			}
+			if !payload.SkipIfAlreadyReceived {
+				t.Fatal("expected the initialize payload to opt in to already received")
+			}
 			if payload.Manifest.FilesCount != 1 {
 				t.Fatalf("manifest file count = %d, want 1", payload.Manifest.FilesCount)
 			}
@@ -468,4 +471,110 @@ func assertRequestHeader(t *testing.T, request *http.Request, name string, value
 	if got := request.Header.Get(name); got != value {
 		t.Fatalf("%s header = %q, want %q", name, got, value)
 	}
+}
+
+func TestUploadBundleSkipsTheBundleTheServerAlreadyReceived(t *testing.T) {
+	bundlePath := writeClientTestBundle(t)
+
+	stored := false
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/api/ingestions/evidence-uploads" {
+			stored = true
+			t.Fatalf("unexpected request %s %s", request.Method, request.URL.Path)
+		}
+
+		var payload map[string]any
+		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+			t.Fatalf("decode initialize payload: %v", err)
+		}
+		if payload["skip_if_already_received"] != true {
+			t.Fatalf("skip_if_already_received = %#v, want true", payload["skip_if_already_received"])
+		}
+
+		writer.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(writer, `{"upload_id":"run-1","artifact_id":"artifact-1","status":"completed","url":"https://stackradar.com/x","pull_request_check_id":null,"already_received":true,"upload":null}`)
+	}))
+	defer server.Close()
+
+	result, err := UploadBundle(UploadOptions{APIURL: server.URL, Token: "t", BundlePath: bundlePath, ClientName: "stackradar-cli", ClientVersion: "dev"})
+	if err != nil {
+		t.Fatalf("expected upload to succeed, got %v", err)
+	}
+	if stored {
+		t.Fatal("expected no bundle upload")
+	}
+	want := UploadResult{UploadID: "run-1", ArtifactID: "artifact-1", Status: "completed", URL: "https://stackradar.com/x", AlreadyReceived: true}
+	if result != want {
+		t.Fatalf("result = %+v, want %+v", result, want)
+	}
+}
+
+func TestUploadBundleRefusesAnAmbiguousInitializeAnswer(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{
+			name:   "200 without already_received",
+			status: http.StatusOK,
+			body:   `{"upload_id":"run-1","status":"completed","upload":null}`,
+			want:   "initialize upload returned HTTP 200 without an existing upload",
+		},
+		{
+			name:   "200 with already_received false",
+			status: http.StatusOK,
+			body:   `{"upload_id":"run-1","already_received":false,"upload":{"method":"PUT","url":"https://example.test/put","headers":{}}}`,
+			want:   "initialize upload returned HTTP 200 without an existing upload",
+		},
+		{
+			name:   "201 with already_received",
+			status: http.StatusCreated,
+			body:   `{"upload_id":"run-1","already_received":true,"upload":null}`,
+			want:   "initialize upload returned HTTP 201 for an upload it already received",
+		},
+		{
+			name:   "201 without an upload",
+			status: http.StatusCreated,
+			body:   `{"upload_id":"run-1","already_received":false,"upload":null}`,
+			want:   "initialize upload did not return an upload URL",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			bundlePath := writeClientTestBundle(t)
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				if request.URL.Path != "/api/ingestions/evidence-uploads" {
+					t.Fatalf("unexpected request %s %s", request.Method, request.URL.Path)
+				}
+				writer.WriteHeader(test.status)
+				_, _ = io.WriteString(writer, test.body)
+			}))
+			defer server.Close()
+
+			_, err := UploadBundle(UploadOptions{APIURL: server.URL, Token: "t", BundlePath: bundlePath})
+			if err == nil || err.Error() != test.want {
+				t.Fatalf("error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
+func writeClientTestBundle(t *testing.T) string {
+	t.Helper()
+
+	root := t.TempDir()
+	writeTestFile(t, root, "package.json", "{}\n")
+	bundle, err := BuildBundle(root, []File{{Path: "package.json", Ecosystem: "npm"}})
+	if err != nil {
+		t.Fatalf("build bundle: %v", err)
+	}
+	bundlePath := filepath.Join(t.TempDir(), "stackradar.zip")
+	if err := os.WriteFile(bundlePath, bundle.Bytes, 0o644); err != nil {
+		t.Fatalf("write bundle: %v", err)
+	}
+
+	return bundlePath
 }

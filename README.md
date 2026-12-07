@@ -52,6 +52,7 @@ stackradar --help
 stackradar version
 stackradar bundle --help
 stackradar upload --help
+stackradar sbom upload --help
 ```
 
 Create an upload bundle:
@@ -83,6 +84,44 @@ stackradar upload stackradar.zip --dry-run
 `upload` sends the CLI name and version with each upload. Wrappers that run
 the CLI, such as `stackradar-action`, set `STACKRADAR_INTEGRATION` to their own
 name and version, which is sent alongside it (up to 200 characters).
+
+When StackRadar already has the bundle from the same CI run, for example when
+every job of a matrix uploads, `upload` does not send it again and prints
+`Bundle already received:` with the existing upload.
+
+## SBOM Upload
+
+`stackradar sbom upload` sends SBOM files that your own tools build, such as
+Syft, Trivy or cdxgen, into a stream. A stream holds the packages of the latest
+upload under its name, and each upload replaces them.
+
+```sh
+stackradar sbom upload dist/ reports/*.cdx.json --stream web
+```
+
+Each path is a file, a folder or a glob. A folder contributes the SBOMs among
+its top-level `.json` files and ignores the rest; folders are not searched
+recursively. A file named directly must be an SBOM. Accepted formats are
+CycloneDX 1.4 or later and SPDX 2.2 or 2.3, as JSON. One upload takes at most 20
+files of up to 50 MiB each. The stream defaults to the repository name from
+`GITHUB_REPOSITORY`.
+
+In GitHub Actions, pass the workflow's OIDC token. All files are sent together
+as one upload, and their packages are combined into the stream:
+
+```sh
+STACKRADAR_TOKEN=<oidc-token> stackradar sbom upload dist/
+```
+
+Elsewhere, use a Project's Ingest Key. It uploads one file per stream:
+
+```sh
+STACKRADAR_INGEST_KEY=<ingest-key> stackradar sbom upload sbom.spdx.json --stream web
+```
+
+`STACKRADAR_INGEST_URL` or `--ingest-url` changes where Ingest Key uploads go.
+The CLI sends the stream name, the SBOM files and its own name and version. Use
+`--dry-run` to check the files and print what would be sent without sending it.
 
 ## Bundle Contents
 
