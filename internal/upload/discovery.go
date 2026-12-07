@@ -273,6 +273,12 @@ func Discover(options DiscoverOptions) (Discovery, error) {
 
 	discovery.Files = append(discovery.Files, filesBesideNPMProjects(nodeVersionFiles, discovery.Files)...)
 
+	if pathPrefix != "" {
+		if warning := centralPackageFileAboveRootWarning(root, options.RepositoryRoot, pathPrefix, discovery.Files); warning != "" {
+			discovery.Warnings = append(discovery.Warnings, warning)
+		}
+	}
+
 	sort.Slice(discovery.Files, func(left int, right int) bool {
 		return discovery.Files[left].Path < discovery.Files[right].Path
 	})
@@ -350,11 +356,104 @@ func isNuGetFile(name string) bool {
 		return true
 	}
 
-	if _, ok := nuGetProjectFileExtensions[strings.ToLower(path.Ext(name))]; ok {
+	if isNuGetProjectFile(name) {
 		return true
 	}
 
 	return nuGetPerProjectFileName.MatchString(name)
+}
+
+// isNuGetProjectFile reports whether name is a .csproj, .fsproj or .vbproj
+// file.
+func isNuGetProjectFile(name string) bool {
+	_, ok := nuGetProjectFileExtensions[strings.ToLower(path.Ext(name))]
+
+	return ok
+}
+
+const centralPackageFileName = "Directory.Packages.props"
+
+// centralPackageFileAboveRootWarning names the Directory.Packages.props above
+// root, up to the repository root, that sets the package versions of a .NET
+// project in files. MSBuild imports the nearest one above a project, so a
+// project with one in its own directory or an ancestor inside root needs no
+// warning. pathPrefix is root relative to the repository root.
+func centralPackageFileAboveRootWarning(root string, repositoryRoot string, pathPrefix string, files []File) string {
+	inScan := make(map[string]bool)
+	needsFileAbove := false
+
+	for _, file := range files {
+		if file.Ecosystem != nuGetEcosystem || !isNuGetProjectFile(path.Base(file.Path)) {
+			continue
+		}
+
+		if !centralPackageFileInScan(root, path.Dir(file.Path), inScan) {
+			needsFileAbove = true
+
+			break
+		}
+	}
+
+	if !needsFileAbove {
+		return ""
+	}
+
+	for directory := path.Dir(pathPrefix); ; directory = path.Dir(directory) {
+		relativePath := path.Join(directory, centralPackageFileName)
+		if isRegularFile(filepath.Join(repositoryRoot, filepath.FromSlash(relativePath))) {
+			return fmt.Sprintf(
+				"skipping %s above --path: %q sets the package versions of the .NET projects in this scan; scan from the repository root to include it",
+				centralPackageFileName,
+				relativePath,
+			)
+		}
+
+		if directory == "." {
+			return ""
+		}
+	}
+}
+
+// centralPackageFileInScan reports whether directory, relative to root, or one
+// of its ancestors up to root holds a Directory.Packages.props. found caches
+// the answer by directory.
+func centralPackageFileInScan(root string, directory string, found map[string]bool) bool {
+	var visited []string
+	result := false
+
+	for current := directory; ; current = path.Dir(current) {
+		if cached, ok := found[current]; ok {
+			result = cached
+
+			break
+		}
+
+		visited = append(visited, current)
+
+		if isRegularFile(filepath.Join(root, filepath.FromSlash(current), centralPackageFileName)) {
+			result = true
+
+			break
+		}
+
+		if current == "." {
+			break
+		}
+	}
+
+	for _, current := range visited {
+		found[current] = result
+	}
+
+	return result
+}
+
+// isRegularFile reports whether name is a regular file. Symlinks do not count,
+// as in discovery. Any error counts as no file: the check only adds a warning.
+func isRegularFile(name string) bool {
+	info, err := os.Lstat(name)
+
+	return err == nil && info.Mode().IsRegular()
 }
 
 // filesBesideNPMProjects keeps the candidates whose directory holds an npm

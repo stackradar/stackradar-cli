@@ -148,6 +148,11 @@ Bundles contain:
 Discovery honors repository ignore rules and skips dependency/vendor/build
 directories that should not be uploaded as dependency evidence.
 
+Only files under `--path` are bundled. When `--path` is below
+`--repository-root` and a .NET project in it takes its package versions from a
+`Directory.Packages.props` above `--path`, `bundle` prints a warning naming
+that file. Scan from the repository root to include it.
+
 ### GitHub Actions
 
 When `--path` is the repository root, `bundle` also reads GitHub Actions
