@@ -641,6 +641,34 @@ func TestBundleCommandSkipsNuGetFilesWhenScanningInsidePackages(t *testing.T) {
 	}
 }
 
+func TestBundleCommandWarnsAboutDirectoryPackagesPropsAboveThePath(t *testing.T) {
+	repositoryRoot := t.TempDir()
+	writeCLIFile(t, repositoryRoot, "Directory.Packages.props", "<Project />\n")
+	writeCLIFile(t, repositoryRoot, "src/App/App.csproj", "<Project />\n")
+	scanPath := filepath.Join(repositoryRoot, "src", "App")
+	outputPath := filepath.Join(t.TempDir(), "stackradar-upload.zip")
+
+	stdout, stderr, err := executeForTest(t, "bundle", "--path", scanPath, "--repository-root", repositoryRoot, "--output", outputPath)
+
+	if err != nil {
+		t.Fatalf("expected bundle command to succeed, got %v", err)
+	}
+
+	wantStderr := "warning: skipping Directory.Packages.props above --path: \"Directory.Packages.props\" sets the package versions of the .NET projects in this scan; scan from the repository root to include it\n"
+	if stderr != wantStderr {
+		t.Fatalf("stderr = %q, want %q", stderr, wantStderr)
+	}
+
+	if !strings.Contains(stdout, "bundle written.") {
+		t.Fatalf("expected bundle to be written, got %q", stdout)
+	}
+
+	got := readZipFileEntries(t, outputPath)
+	if _, ok := got["src/App/App.csproj"]; !ok || len(got) != 2 {
+		t.Fatalf("bundle entries = %#v, want src/App/App.csproj and the manifest", got)
+	}
+}
+
 func readZipFileEntries(t *testing.T, zipPath string) map[string]string {
 	t.Helper()
 
