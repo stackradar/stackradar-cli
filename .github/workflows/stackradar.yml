@@ -1,0 +1,62 @@
+name: StackRadar
+
+# Kept out of ci.yml: release preflight requires a successful ci.yml run, and an upload must not block a release.
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+env:
+  GOPROXY: https://proxy.golang.org,direct
+  GOSUMDB: sum.golang.org
+
+jobs:
+  upload:
+    name: StackRadar Upload
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      id-token: write
+    # Queue rather than cancel, so an older push's upload never lands after a newer one.
+    concurrency:
+      group: stackradar-upload
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Install Syft
+        id: syft
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          syft-version: v1.57.2
+
+      - name: Add Syft to PATH
+        env:
+          SYFT_CMD: ${{ steps.syft.outputs.cmd }}
+        run: dirname "$SYFT_CMD" >> "$GITHUB_PATH"
+
+      - name: Build snapshot release
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.20.3
+          args: release --snapshot --clean --skip=publish,sign
+
+      # The platform SBOMs differ only in mousetrap on Windows, which go.mod in the bundle already lists.
+      - name: Upload to StackRadar
+        uses: stackradar/stackradar-action@48386cea20442426059a9312293e933111840804 # v1.4.0
+        with:
+          sbom: dist/*_linux_amd64.tar.gz.sbom.spdx.json
+          sbom-stream: stackradar-cli
