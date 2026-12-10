@@ -76,6 +76,10 @@ jobs:
   snapshot:
     name: Snapshot Release
     runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      # stackradar-action requests its own OIDC token on pushes to main.
+      id-token: write
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -135,6 +139,16 @@ jobs:
           mkdir -p /tmp/stackradar-smoke
           tar -xzf "$archive" -C /tmp/stackradar-smoke
           /tmp/stackradar-smoke/stackradar version
+
+      # Release preflight needs a successful CI run, so a failed upload must not fail the job.
+      # The platform SBOMs differ only in mousetrap on Windows, which go.mod in the bundle already lists.
+      - name: Upload to StackRadar
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        uses: stackradar/stackradar-action@48386cea20442426059a9312293e933111840804 # v1.4.0
+        with:
+          sbom: dist/*_linux_amd64.tar.gz.sbom.spdx.json
+          sbom-stream: stackradar-cli
 
   govulncheck:
     name: Govulncheck
