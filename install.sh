@@ -210,7 +210,7 @@ main() {
 	checksums="stackradar_${version}_checksums.txt"
 	base="$RELEASES/download/$tag"
 
-	work_dir="$(mktemp -d)" || fail "could not create a temporary folder"
+	work_dir="$(mktemp -d "${TMPDIR:-/tmp}/stackradar.XXXXXX")" || fail "could not create a temporary folder"
 
 	say "downloading StackRadar CLI $tag for $os/$arch"
 	download "$base/$archive" "$work_dir/$archive" || fail "could not download $base/$archive"
