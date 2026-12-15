@@ -3,7 +3,8 @@
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/stackradar/stackradar-cli/badge)](https://scorecard.dev/viewer/?uri=github.com/stackradar/stackradar-cli)
 
 `stackradar` collects dependency evidence from CI workspaces and uploads it to
-[StackRadar](https://stackradar.com/).
+[StackRadar](https://stackradar.com/). It can also sign you in to StackRadar to
+list your organizations and their members.
 
 The CLI is intentionally provider-agnostic. It discovers dependency files,
 creates a deterministic upload bundle, and uploads an existing bundle when given
@@ -53,6 +54,9 @@ stackradar version
 stackradar bundle --help
 stackradar upload --help
 stackradar sbom upload --help
+stackradar auth --help
+stackradar orgs list --help
+stackradar members list --help
 ```
 
 Create an upload bundle:
@@ -126,6 +130,43 @@ STACKRADAR_INGEST_KEY=<ingest-key> stackradar sbom upload sbom.spdx.json --strea
 `STACKRADAR_INGEST_URL` or `--ingest-url` changes where Ingest Key uploads go.
 The CLI sends the stream name, the SBOM files and its own name and version. Use
 `--dry-run` to check the files and print what would be sent without sending it.
+
+## Sign In and Read Your Organizations
+
+Sign in with your browser to read what your StackRadar account can see:
+
+```sh
+stackradar auth login
+stackradar orgs list
+stackradar members list --org <slug>
+```
+
+`auth login` opens a StackRadar page where you approve the sign-in, and the
+browser returns to the CLI on `127.0.0.1`. When the CLI runs on another machine,
+for example over SSH, the browser cannot reach it: after you approve, copy the
+address from the browser's address bar and paste it into the terminal. Use
+`--no-browser` to print the address without opening a browser.
+
+`orgs list` shows the organizations you belong to and your role in each.
+`members list` shows an organization's members, their role, and whether they
+have multi-factor authentication; only the organization's Owners can list
+members. Both print a table, or the API's objects as a JSON array with
+`--json`.
+
+The sign-in is stored in `credentials.json` in the `stackradar` folder of your
+user config directory (for example `~/.config/stackradar` on Linux and
+`~/Library/Application Support/stackradar` on macOS), readable only by you, and
+separately for each API URL. Access tokens are refreshed when they expire.
+
+```sh
+stackradar auth status   # where the sign-in comes from and when it expires
+stackradar auth token    # print an access token for scripts
+stackradar auth logout   # revoke the sign-in and delete it
+```
+
+- `STACKRADAR_API_TOKEN`: an access token to use instead of the stored sign-in.
+- `STACKRADAR_API_URL` or `--api-url`: the StackRadar address, by default
+  `https://stackradar.com`. It applies to `auth`, `orgs` and `members` only.
 
 ## Bundle Contents
 
