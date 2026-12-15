@@ -523,3 +523,36 @@ func TestSBOMUploadsRefuseAFileThatGrewPastTheLimit(t *testing.T) {
 		t.Fatalf("ingest key error = %v, want %q", err, want)
 	}
 }
+
+func TestUploadSBOMWithIngestKeySendsTheArtifactIDAndReadsTheURL(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.cdx.json")
+	writeTestFile(t, filepath.Dir(path), filepath.Base(path), testCycloneDX16)
+
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if err := request.ParseMultipartForm(1 << 20); err != nil {
+			t.Fatalf("parse multipart: %v", err)
+		}
+		if got := request.MultipartForm.Value["artifact_id"]; len(got) != 1 || got[0] != "sha256:abc" {
+			t.Fatalf("artifact_id = %q", got)
+		}
+
+		writer.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(writer, `{"upload_id":"run-9","url":"https://stackradar.com/organizations/acme/projects/web/sbom-streams/4"}`)
+	}))
+	defer server.Close()
+
+	result, err := UploadSBOMWithIngestKey(IngestKeySBOMUploadOptions{
+		IngestURL:  server.URL,
+		IngestKey:  "k",
+		Stream:     "rockylinux",
+		ArtifactID: "sha256:abc",
+		File:       SBOMFile{Path: path},
+	})
+	if err != nil {
+		t.Fatalf("UploadSBOMWithIngestKey: %v", err)
+	}
+	want := SBOMUploadResult{UploadID: "run-9", URL: "https://stackradar.com/organizations/acme/projects/web/sbom-streams/4"}
+	if result != want {
+		t.Fatalf("result = %+v, want %+v", result, want)
+	}
+}
