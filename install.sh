@@ -17,6 +17,7 @@ RELEASES="https://github.com/$REPO/releases"
 work_dir=""
 staged=""
 gnu_wget=""
+unchecked_tls=""
 
 say() {
 	printf 'stackradar install: %s\n' "$*"
@@ -84,12 +85,25 @@ wget_cmd() {
 	fi
 }
 
+# Some BusyBox builds download over TLS without checking certificates, and only print a note.
+note_unchecked_tls() {
+	case "$1" in
+	*"certificate validation not implemented"*) unchecked_tls=1 ;;
+	esac
+}
+
 download() {
 	if has curl; then
 		curl -q --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 --output "$2" "$1"
-	else
-		wget_cmd -q -O "$2" "$1"
+		return
 	fi
+	errors="$(wget_cmd -q -O "$2" "$1" 2>&1)"
+	status=$?
+	note_unchecked_tls "$errors"
+	if [ "$status" -ne 0 ] && [ -n "$errors" ]; then
+		printf '%s\n' "$errors" >&2
+	fi
+	return "$status"
 }
 
 # Prints the URL that the latest release address redirects to.
@@ -215,6 +229,10 @@ main() {
 	say "downloading StackRadar CLI $tag for $os/$arch"
 	download "$base/$archive" "$work_dir/$archive" || fail "could not download $base/$archive"
 	download "$base/$checksums" "$work_dir/$checksums" || fail "could not download $base/$checksums"
+
+	if [ -n "$unchecked_tls" ] && ! has cosign; then
+		fail "this wget does not check TLS certificates, so the download cannot be trusted. Install curl, or install cosign to verify the release signature, and try again"
+	fi
 
 	if has cosign; then
 		download "$base/$checksums.sigstore.json" "$work_dir/$checksums.sigstore.json" ||

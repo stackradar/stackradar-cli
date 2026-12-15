@@ -136,12 +136,16 @@ EOF
 	chmod 755 "$FAKE/curl"
 }
 
-# fake_wget [gnu]: a BusyBox-like wget, or with "gnu" one that must get --no-config.
+# fake_wget [gnu|unchecked]: a BusyBox-like wget; "gnu" must get --no-config, and
+# "unchecked" is a BusyBox build that does not check TLS certificates.
 fake_wget() {
 	rm -f "$FAKE/curl"
 	cat >"$FAKE/wget" <<EOF
 #!/bin/sh
-gnu="${1:-}"
+gnu=""
+unchecked=""
+[ "${1:-}" = "gnu" ] && gnu=1
+[ "${1:-}" = "unchecked" ] && unchecked=1
 if [ "\$1" = "--no-config" ] && [ "\$2" = "--version" ]; then
 	if [ -n "\$gnu" ]; then echo "GNU Wget 1.25.0 built on linux-gnu."; exit 0; fi
 	echo "wget: unrecognized option '--no-config'" >&2
@@ -153,6 +157,9 @@ if [ "\$1" = "--no-config" ]; then
 elif [ -n "\$gnu" ]; then
 	echo "GNU wget called without --no-config" >&2
 	exit 2
+fi
+if [ -n "\$unchecked" ]; then
+	echo "wget: note: TLS certificate validation not implemented" >&2
 fi
 if [ "\$1" = "-S" ]; then
 	printf 'wget -S %s\n' "\$3" >>"$LOG"
@@ -563,6 +570,21 @@ test_path_line_is_quoted() {
 	fi
 }
 
+test_wget_without_certificate_checks() {
+	setup
+	fake_wget unchecked
+	check_installs_nothing "stops when wget does not check certificates and cosign is missing" "this wget does not check TLS certificates"
+	setup
+	fake_wget unchecked
+	fake_cosign 0
+	run_install
+	check "installs with an unchecked wget when cosign verifies the signature" 0 "verified the signature of stackradar_${VERSION}_checksums.txt with cosign"
+	setup
+	fake_wget unchecked
+	fake_cosign 1
+	check_installs_nothing "stops with an unchecked wget when cosign cannot verify" "Update cosign and try again"
+}
+
 test_installs_latest
 test_replaces_earlier_install
 test_version_with_and_without_v
@@ -589,6 +611,7 @@ test_archive_with_symlink
 test_folder_in_the_way
 test_checksum_tools
 test_path_line_is_quoted
+test_wget_without_certificate_checks
 
 echo "$passed passed, $failed failed"
 [ "$failed" -eq 0 ]

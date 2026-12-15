@@ -29,6 +29,8 @@ permissions:
 env:
   # alpine:3.23
   ALPINE_IMAGE: alpine@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
+  # busybox:1.38.0, whose wget does not check TLS certificates
+  BUSYBOX_IMAGE: busybox@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
 
 jobs:
   shellcheck:
@@ -196,6 +198,25 @@ jobs:
             if command -v curl; then echo "curl is installed" >&2; exit 1; fi
             cat /install.sh | sh
             ~/.local/bin/stackradar version
+          '
+
+  refuse-unchecked-wget:
+    name: Refuse a wget that does not check certificates (BusyBox)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install without curl or cosign
+        run: |
+          docker run --rm -v "$PWD/install.sh:/install.sh:ro" "$BUSYBOX_IMAGE" sh -c '
+            if cat /install.sh | sh > /tmp/out 2>&1; then cat /tmp/out; echo "the install succeeded" >&2; exit 1; fi
+            cat /tmp/out
+            grep -F "this wget does not check TLS certificates" /tmp/out
+            if [ -e ~/.local/bin/stackradar ]; then echo "stackradar was installed" >&2; exit 1; fi
           '
 
   install-cosign:
