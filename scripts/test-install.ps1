@@ -28,8 +28,9 @@ function Invoke-WebRequest {
 		throw 'Invoke-WebRequest was called without -UseBasicParsing'
 	}
 	Add-Content -LiteralPath $script:log -Value $Uri
-	if ($Uri -ceq $latestUrl) {
-		$final = [uri]"https://github.com/stackradar/stackradar-cli/releases/tag/$tag"
+	# Script scope: install.ps1's own variables are visible here by dynamic scoping.
+	if ($Uri -ceq $script:latestUrl) {
+		$final = [uri]"https://github.com/stackradar/stackradar-cli/releases/tag/$($script:tag)"
 		if ($script:responseStyle -eq '7') {
 			return [pscustomobject]@{ BaseResponse = [pscustomobject]@{ RequestMessage = [pscustomobject]@{ RequestUri = $final } } }
 		}
@@ -46,7 +47,7 @@ function Get-Sha256([string]$Path) {
 	(Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
 }
 
-function New-Release([string]$Dir) {
+function New-Release([string]$Dir, [string]$ReleaseVersion = $version) {
 	if (Test-Path -LiteralPath $Dir) {
 		Remove-Item -LiteralPath $Dir -Recurse -Force
 	}
@@ -55,7 +56,7 @@ function New-Release([string]$Dir) {
 	Set-Content -LiteralPath $text -Value 'text'
 	$lines = @()
 	foreach ($arch in 'amd64', 'arm64') {
-		$archive = "stackradar_${version}_windows_${arch}.zip"
+		$archive = "stackradar_${ReleaseVersion}_windows_${arch}.zip"
 		$zip = [IO.Compression.ZipFile]::Open((Join-Path $Dir $archive), 'Create')
 		try {
 			[void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $text, 'LICENSE.md')
@@ -70,8 +71,8 @@ function New-Release([string]$Dir) {
 		$lines += "$(Get-Sha256 (Join-Path $Dir $archive))  $archive"
 	}
 	Remove-Item -LiteralPath $text
-	[IO.File]::WriteAllText((Join-Path $Dir "stackradar_${version}_checksums.txt"), (($lines -join "`n") + "`n"))
-	Set-Content -LiteralPath (Join-Path $Dir "stackradar_${version}_checksums.txt.sigstore.json") -Value '{}'
+	[IO.File]::WriteAllText((Join-Path $Dir "stackradar_${ReleaseVersion}_checksums.txt"), (($lines -join "`n") + "`n"))
+	Set-Content -LiteralPath (Join-Path $Dir "stackradar_${ReleaseVersion}_checksums.txt.sigstore.json") -Value '{}'
 }
 
 function Initialize-Case {
@@ -124,6 +125,7 @@ function Invoke-Install([hashtable]$Environment = @{}) {
 	# Users run install.ps1 at a prompt with the default preferences; it must leave them as they are.
 	$ErrorActionPreference = 'Continue'
 	$ProgressPreference = 'Continue'
+	$protocol = [Net.ServicePointManager]::SecurityProtocol
 	try {
 		Invoke-Expression $installScript *>&1 | ForEach-Object { [void]$output.Add("$_") }
 	} catch {
@@ -139,6 +141,9 @@ function Invoke-Install([hashtable]$Environment = @{}) {
 		if (Get-Variable -Name $name -Scope Local -ErrorAction SilentlyContinue) {
 			$script:installError = "install.ps1 left `$$name in the caller's scope"
 		}
+	}
+	if ([Net.ServicePointManager]::SecurityProtocol -ne $protocol) {
+		$script:installError = "install.ps1 left SecurityProtocol at $([Net.ServicePointManager]::SecurityProtocol)"
 	}
 	if ($ErrorActionPreference -ne 'Continue' -or $ProgressPreference -ne 'Continue') {
 		$script:installError = "install.ps1 changed the caller's preferences"
@@ -242,7 +247,7 @@ function Test-InstallsLatest {
 			"signature of stackradar_${version}_checksums.txt was not checked"
 			"verified the SHA-256 checksum of stackradar_${version}_windows_amd64.zip"
 			'is not on your Path'
-			"[Environment]::SetEnvironmentVariable('Path', `"$($script:dir);`""
+			"[Environment]::SetEnvironmentVariable('Path', '$($script:dir);' + [Environment]::GetEnvironmentVariable('Path', 'User'), 'User')"
 		)
 		if ($ok) {
 			Assert-Downloaded 'latest lookup' $latestUrl
@@ -383,6 +388,78 @@ function Test-FileInUse {
 	[void](Assert-Result 'keeps a running stackradar.exe' 'error' @('close it and try again'))
 }
 
+function Test-MoreCases {
+	Initialize-Case
+	New-FakeCosign 0
+	Remove-Item -LiteralPath (Join-Path $script:release "stackradar_${version}_checksums.txt.sigstore.json")
+	Assert-InstallsNothing 'stops when the signature bundle is missing' @("could not download https://github.com/stackradar/stackradar-cli/releases/download/$tag/stackradar_${version}_checksums.txt.sigstore.json")
+
+	foreach ($requested in '1.2.3-rc.1', 'v1.2.3+build.5') {
+		Initialize-Case
+		$pinned = 'v' + $requested.TrimStart('v')
+		New-Release $script:release $pinned.Substring(1)
+		New-FakeCosign 0
+		Invoke-Install @{ STACKRADAR_VERSION = $requested }
+		if (Assert-Result "installs STACKRADAR_VERSION=$requested" 'success' @("downloading StackRadar CLI $pinned")) {
+			Assert-Downloaded 'prerelease archive' "https://github.com/stackradar/stackradar-cli/releases/download/$pinned/stackradar_$($pinned.Substring(1))_windows_amd64.zip"
+			$cosignArgs = (Get-Content -Raw -LiteralPath (Join-Path $script:case 'cosign.args')).Replace('"', '')
+			if (-not $cosignArgs.Contains("--certificate-identity https://github.com/stackradar/stackradar-cli/.github/workflows/release.yml@refs/tags/$pinned ")) {
+				Fail "cosign identity for $requested" $cosignArgs
+			}
+		}
+	}
+
+	Initialize-Case
+	$archive = "stackradar_${version}_windows_amd64.zip"
+	$archivePath = Join-Path $script:release $archive
+	Remove-Item -LiteralPath $archivePath
+	$readme = Join-Path $script:case 'README.md'
+	Set-Content -LiteralPath $readme -Value 'readme'
+	$zip = [IO.Compression.ZipFile]::Open($archivePath, 'Create')
+	try {
+		[void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $readme, 'README.md')
+		[void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $script:binaryPath, 'bin/stackradar.exe')
+	} finally {
+		$zip.Dispose()
+	}
+	$checksums = Join-Path $script:release "stackradar_${version}_checksums.txt"
+	$lines = @(Get-Content -LiteralPath $checksums | Where-Object { -not $_.EndsWith("  $archive") })
+	[IO.File]::WriteAllText($checksums, ((@($lines) + "$(Get-Sha256 $archivePath)  $archive") -join "`n") + "`n")
+	Assert-InstallsNothing 'stops when the archive has no stackradar.exe' @("$archive does not contain stackradar.exe")
+
+	Initialize-Case
+	New-Item -ItemType Directory -Path (Join-Path $script:dir 'stackradar.exe') | Out-Null
+	Set-Content -LiteralPath (Join-Path (Join-Path $script:dir 'stackradar.exe') 'file') -Value 'keep'
+	Invoke-Install
+	if ((Get-Content -LiteralPath (Join-Path (Join-Path $script:dir 'stackradar.exe') 'file')) -ne 'keep' -or ((Get-DirEntries $script:dir) -join ',') -ne 'stackradar.exe') {
+		Fail 'stops when stackradar.exe is a folder' "the folder changed: $((Get-DirEntries $script:dir) -join ',')"
+	} else {
+		[void](Assert-Result 'stops when stackradar.exe is a folder' 'error' @('stackradar.exe is a folder. Remove it and try again'))
+	}
+
+	Initialize-Case
+	$script:dir = Join-Path $script:case ("it's " + [char]0x2019 + "(`$HOME) dir")
+	Invoke-Install
+	if (Assert-Result 'installs into a folder with quotes in its name' 'success') {
+		# Evaluate only the quoted literal from the printed command, so the real user Path stays as it is.
+		$line = @($script:output -split "`n" | Where-Object { $_.Contains('SetEnvironmentVariable(') })[0]
+		$start = $line.IndexOf("'Path', ") + 8
+		$literal = $line.Substring($start, $line.IndexOf(' + [Environment]') - $start)
+		$tokens = $null
+		$errors = $null
+		$ast = [Management.Automation.Language.Parser]::ParseInput($literal, [ref]$tokens, [ref]$errors)
+		$value = $null
+		if ($errors.Count -eq 0 -and $tokens.Count -eq 2 -and $tokens[0].Kind -eq 'StringLiteral') {
+			$value = $tokens[0].Value
+		}
+		if ($value -ne "$($script:dir);") {
+			Fail 'the Path command keeps the folder name as it is' "$literal gave $value"
+		} else {
+			Pass 'the Path command keeps the folder name as it is'
+		}
+	}
+}
+
 function Test-ScriptEncoding {
 	$bytes = [IO.File]::ReadAllBytes($installPath)
 	$nonAscii = @($bytes | Where-Object { $_ -gt 127 }).Count
@@ -436,6 +513,7 @@ try {
 		Test-BadDownloads
 		Test-Architectures
 		Test-FileInUse
+		Test-MoreCases
 	}
 } finally {
 	Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue

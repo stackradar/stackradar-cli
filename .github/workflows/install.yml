@@ -216,3 +216,35 @@ jobs:
         run: |
           cat install.sh | sh 2>&1 | tee "$RUNNER_TEMP/install.log"
           grep -F "verified the signature of" "$RUNNER_TEMP/install.log"
+
+  install-windows-cosign:
+    name: Install with cosign (Windows, ${{ matrix.shell }})
+    runs-on: windows-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
+
+      # A transcript, not a redirect: in Windows PowerShell 5.1 redirected cosign stderr becomes an error.
+      - name: Install and verify the signature
+        run: |
+          Start-Transcript -Path "$env:RUNNER_TEMP\install.log"
+          Get-Content -Raw install.ps1 | iex
+          Stop-Transcript
+          if (-not (Select-String -Path "$env:RUNNER_TEMP\install.log" -SimpleMatch 'verified the signature of')) {
+            throw 'the signature was not verified'
+          }

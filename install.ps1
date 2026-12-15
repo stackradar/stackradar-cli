@@ -90,38 +90,44 @@
 		$installDir = Join-Path $env:LOCALAPPDATA 'Programs\stackradar'
 	}
 
-	# Windows PowerShell 5.1 may not offer TLS 1.2 by default; newer versions stay enabled.
-	[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-
+	$tag = $null
 	$requested = $env:STACKRADAR_VERSION
-	if (-not $requested -or $requested -ceq 'latest') {
-		try {
-			$url = Get-LatestUrl
-		} catch {
-			Stop-Install "could not look up the latest release at $releases/latest`: $($_.Exception.Message)"
-		}
-		if (-not $url.StartsWith('https://', [StringComparison]::Ordinal)) {
-			Stop-Install "the latest release address redirected to a non-HTTPS address: $url"
-		}
-		$tag = ConvertTo-Tag ($url.Substring($url.LastIndexOf('/') + 1))
-		if (-not $tag) {
-			Stop-Install "could not find the latest release at $releases/latest"
-		}
-	} else {
+	if ($requested -and $requested -cne 'latest') {
 		$tag = ConvertTo-Tag $requested
 		if (-not $tag) {
 			Stop-Install 'STACKRADAR_VERSION must be latest or a version such as v0.4.1'
 		}
 	}
-	$version = $tag.Substring(1)
 
-	$archive = "stackradar_${version}_windows_${arch}.zip"
-	$checksums = "stackradar_${version}_checksums.txt"
-	$base = "$releases/download/$tag"
 	$workDir = Join-Path ([IO.Path]::GetTempPath()) ('stackradar-' + [Guid]::NewGuid().ToString('N'))
 	$staged = $null
+	$originalProtocol = [Net.ServicePointManager]::SecurityProtocol
 
 	try {
+		# Windows PowerShell 5.1 may not offer TLS 1.2. Leave SystemDefault (0) alone, and restore the setting afterwards.
+		if ([int]$originalProtocol -ne 0 -and -not ($originalProtocol -band [Net.SecurityProtocolType]::Tls12)) {
+			[Net.ServicePointManager]::SecurityProtocol = $originalProtocol -bor [Net.SecurityProtocolType]::Tls12
+		}
+
+		if (-not $tag) {
+			try {
+				$url = Get-LatestUrl
+			} catch {
+				Stop-Install "could not look up the latest release at $releases/latest`: $($_.Exception.Message)"
+			}
+			if (-not $url.StartsWith('https://', [StringComparison]::Ordinal)) {
+				Stop-Install "the latest release address redirected to a non-HTTPS address: $url"
+			}
+			$tag = ConvertTo-Tag ($url.Substring($url.LastIndexOf('/') + 1))
+			if (-not $tag) {
+				Stop-Install "could not find the latest release at $releases/latest"
+			}
+		}
+		$version = $tag.Substring(1)
+		$archive = "stackradar_${version}_windows_${arch}.zip"
+		$checksums = "stackradar_${version}_checksums.txt"
+		$base = "$releases/download/$tag"
+
 		New-Item -ItemType Directory -Path $workDir | Out-Null
 
 		Write-Step "downloading StackRadar CLI $tag for windows/$arch"
@@ -189,10 +195,14 @@
 		} catch {
 			Stop-Install "could not write to ${installDir}: $($_.Exception.Message)"
 		}
+		$target = Join-Path $installDir 'stackradar.exe'
+		if (Test-Path -LiteralPath $target -PathType Container) {
+			Stop-Install "$target is a folder. Remove it and try again"
+		}
 
 		$runs = $false
 		try {
-			$null = & $staged version
+			$printed = & $staged version
 			$runs = ($LASTEXITCODE -eq 0)
 		} catch {
 			$runs = $false
@@ -201,33 +211,51 @@
 			Stop-Install 'the StackRadar CLI did not run on this system'
 		}
 
-		$target = Join-Path $installDir 'stackradar.exe'
+		# With a backup name, a failed File.Replace leaves the earlier install under its own name or the backup's.
+		$backup = Join-Path $installDir ('.stackradar-old-' + [Guid]::NewGuid().ToString('N') + '.exe')
 		try {
-			Move-Item -LiteralPath $staged -Destination $target -Force
+			if (Test-Path -LiteralPath $target) {
+				[IO.File]::Replace($staged, $target, $backup)
+			} else {
+				[IO.File]::Move($staged, $target)
+			}
 		} catch {
-			Stop-Install "could not replace ${target}. If stackradar is running, close it and try again"
+			$reason = $_.Exception.Message
+			if (-not (Test-Path -LiteralPath $target) -and (Test-Path -LiteralPath $backup)) {
+				[IO.File]::Move($backup, $target)
+			}
+			Stop-Install "could not replace ${target}: $reason If stackradar is running, close it and try again"
 		}
 		$staged = $null
+		if (Test-Path -LiteralPath $backup) {
+			Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
+		}
 
 		Write-Step "installed $target"
-		& $target version
-		if ($LASTEXITCODE -ne 0) {
-			Stop-Install "$target version failed"
-		}
+		$printed
 
 		if (-not (Test-OnPath $installDir)) {
 			Write-Step "$installDir is not on your Path. To add it for your user, run:"
 			Write-Host ''
-			Write-Host "  [Environment]::SetEnvironmentVariable('Path', `"$installDir;`" + [Environment]::GetEnvironmentVariable('Path', 'User'), 'User')"
+			# PowerShell also ends single-quoted strings at curly single quotes; doubling escapes each.
+			$quoted = $installDir
+			foreach ($quote in "'", [char]0x2018, [char]0x2019, [char]0x201A, [char]0x201B) {
+				$quoted = $quoted.Replace([string]$quote, [string]$quote + $quote)
+			}
+			Write-Host "  [Environment]::SetEnvironmentVariable('Path', '$quoted;' + [Environment]::GetEnvironmentVariable('Path', 'User'), 'User')"
 			Write-Host ''
 			Write-Host 'Then open a new terminal.'
 		}
 	} finally {
-		if ($staged -and (Test-Path -LiteralPath $staged)) {
-			Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
-		}
-		if (Test-Path -LiteralPath $workDir) {
-			Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
+		try {
+			if ($staged -and (Test-Path -LiteralPath $staged)) {
+				Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
+			}
+			if (Test-Path -LiteralPath $workDir) {
+				Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
+			}
+		} finally {
+			[Net.ServicePointManager]::SecurityProtocol = $originalProtocol
 		}
 	}
 }

@@ -16,6 +16,7 @@ RELEASES="https://github.com/$REPO/releases"
 
 work_dir=""
 staged=""
+gnu_wget=""
 
 say() {
 	printf 'stackradar install: %s\n' "$*"
@@ -74,22 +75,31 @@ normalize_tag() {
 	printf 'v%s\n' "$v"
 }
 
+# GNU wget reads wgetrc files, which can turn off certificate checks; BusyBox wget has no such option.
+wget_cmd() {
+	if [ -n "$gnu_wget" ]; then
+		wget --no-config "$@"
+	else
+		wget "$@"
+	fi
+}
+
 download() {
 	if has curl; then
-		curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 --output "$2" "$1"
+		curl -q --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 --output "$2" "$1"
 	else
-		wget -q -O "$2" "$1"
+		wget_cmd -q -O "$2" "$1"
 	fi
 }
 
 # Prints the URL that the latest release address redirects to.
 latest_url() {
 	if has curl; then
-		curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 \
+		curl -q --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 \
 			--head --output /dev/null --write-out '%{url_effective}' "$RELEASES/latest"
 		return
 	fi
-	headers="$(wget -S --spider "$RELEASES/latest" 2>&1)" || return 1
+	headers="$(wget_cmd -S --spider "$RELEASES/latest" 2>&1)" || return 1
 	location=""
 	cr="$(printf '\r')"
 	while IFS= read -r line || [ -n "$line" ]; do
@@ -134,6 +144,24 @@ listed_checksum() {
 	return 1
 }
 
+# Prints $1 as a single-quoted shell word.
+quote() {
+	rest="$1"
+	quoted=""
+	while :; do
+		case "$rest" in
+		*"'"*)
+			quoted="$quoted${rest%%"'"*}'\\''"
+			rest="${rest#*"'"}"
+			;;
+		*)
+			printf "'%s%s'" "$quoted" "$rest"
+			return
+			;;
+		esac
+	done
+}
+
 main() {
 	trap cleanup EXIT
 	trap 'exit 130' INT
@@ -155,6 +183,11 @@ main() {
 	esac
 
 	has curl || has wget || fail "curl or wget is required"
+	if ! has curl; then
+		case "$(wget --no-config --version 2>&1)" in
+		*"GNU Wget"*) gnu_wget=1 ;;
+		esac
+	fi
 	has tar || fail "tar is required"
 	has sha256sum || has shasum || fail "sha256sum or shasum is required"
 
@@ -203,15 +236,20 @@ main() {
 
 	mkdir "$work_dir/extract" || fail "could not create a temporary folder"
 	tar -xzf "$work_dir/$archive" -C "$work_dir/extract" stackradar || fail "could not extract stackradar from $archive"
-	[ -f "$work_dir/extract/stackradar" ] || fail "$archive does not contain stackradar"
+	if [ ! -f "$work_dir/extract/stackradar" ] || [ -L "$work_dir/extract/stackradar" ]; then
+		fail "$archive does not contain stackradar"
+	fi
 
 	mkdir -p -- "$install_dir" || fail "could not create $install_dir"
 	install_dir="$(CDPATH='' cd -- "$install_dir" && pwd)" || fail "could not open $install_dir"
+	if [ -d "$install_dir/stackradar" ]; then
+		fail "$install_dir/stackradar is a folder. Remove it and try again"
+	fi
 	staged="$(mktemp "$install_dir/.stackradar.XXXXXX")" || fail "could not write to $install_dir"
 	cp "$work_dir/extract/stackradar" "$staged" || fail "could not write to $install_dir"
 	chmod 755 "$staged" || fail "could not make $staged executable"
 
-	if ! "$staged" version >/dev/null 2>&1; then
+	if ! printed="$("$staged" version 2>&1)"; then
 		if [ "$os" = "darwin" ]; then
 			fail "the StackRadar CLI did not run. It needs macOS 13 or later"
 		fi
@@ -222,14 +260,14 @@ main() {
 	staged=""
 
 	say "installed $install_dir/stackradar"
-	"$install_dir/stackradar" version || fail "$install_dir/stackradar version failed"
+	printf '%s\n' "$printed"
 
 	case ":${PATH:-}:" in
 	*":$install_dir:"*) ;;
 	*)
 		say "$install_dir is not on your PATH. To add it, put this line in your shell profile:"
 		# shellcheck disable=SC2016 # $PATH is meant to stay unexpanded in the printed line.
-		printf '\n  export PATH="%s:$PATH"\n\n' "$install_dir"
+		printf '\n  export PATH=%s:"$PATH"\n\n' "$(quote "$install_dir")"
 		;;
 	esac
 }
