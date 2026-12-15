@@ -89,6 +89,9 @@ jobs:
       fail-fast: false
       matrix:
         shell: [powershell, pwsh]
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -107,7 +110,6 @@ jobs:
         run: go build -o "$env:RUNNER_TEMP\stackradar.exe" ./cmd/stackradar
 
       - name: Test
-        shell: ${{ matrix.shell }}
         run: ./scripts/test-install.ps1 -Binary "$env:RUNNER_TEMP\stackradar.exe"
 
   install:
