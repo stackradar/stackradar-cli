@@ -54,38 +54,40 @@ func (session Session) Refresh(ctx context.Context) (string, error) {
 }
 
 func (session Session) refresh(ctx context.Context, credentials Credentials, minValidity time.Duration) (string, error) {
-	if credentials.RefreshToken == "" {
+	unlock, err := session.Store.lock(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+
+	// Read again under the lock: another process may have refreshed, or signed
+	// out, while this one waited.
+	latest, ok, err := session.Store.Get(session.APIURL)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", ErrNotSignedIn
+	}
+	if latest.AccessToken != credentials.AccessToken && session.now().Add(minValidity).Before(latest.ExpiresAt) {
+		return latest.AccessToken, nil
+	}
+	if latest.RefreshToken == "" {
 		return "", ErrSignInExpired
 	}
 
-	refreshed, err := session.OAuth.Refresh(ctx, credentials.RefreshToken)
+	refreshed, err := session.OAuth.Refresh(ctx, latest.RefreshToken)
 	if IsInvalidGrant(err) {
-		// Refresh tokens rotate: another process may have used this one and
-		// stored its successor since this one was read.
-		latest, ok, readErr := session.Store.Get(session.APIURL)
-		if readErr != nil {
-			return "", readErr
-		}
-		if !ok || latest.RefreshToken == "" || latest.RefreshToken == credentials.RefreshToken {
-			return "", ErrSignInExpired
-		}
-		if session.now().Add(minValidity).Before(latest.ExpiresAt) && latest.AccessToken != credentials.AccessToken {
-			return latest.AccessToken, nil
-		}
-
-		refreshed, err = session.OAuth.Refresh(ctx, latest.RefreshToken)
-		if IsInvalidGrant(err) {
-			return "", ErrSignInExpired
-		}
+		return "", ErrSignInExpired
 	}
 	if err != nil {
 		return "", err
 	}
 	if refreshed.RefreshToken == "" {
-		refreshed.RefreshToken = credentials.RefreshToken
+		refreshed.RefreshToken = latest.RefreshToken
 	}
 
-	if err := session.Store.Put(session.APIURL, refreshed); err != nil {
+	if err := session.Store.put(session.APIURL, refreshed); err != nil {
 		return "", err
 	}
 

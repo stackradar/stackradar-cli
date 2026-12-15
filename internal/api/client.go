@@ -128,6 +128,9 @@ func (client Client) list(ctx context.Context, path string) ([]json.RawMessage, 
 		if err := client.getJSON(ctx, client.BaseURL+path+"?"+query.Encode(), &decoded); err != nil {
 			return nil, err
 		}
+		if decoded.Data == nil {
+			return nil, errors.New("decode the API response: it has no data list")
+		}
 		items = append(items, decoded.Data...)
 
 		if decoded.Meta.NextCursor == nil || *decoded.Meta.NextCursor == "" {

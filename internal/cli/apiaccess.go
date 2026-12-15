@@ -58,6 +58,8 @@ func defaultEnvironment() environment {
 type apiAccess struct {
 	apiURL   string
 	envToken string
+	// storeErr is why there is no credentials file, when an env token made it optional.
+	storeErr error
 	store    auth.Store
 	oauth    auth.OAuthClient
 	session  auth.Session
@@ -73,15 +75,18 @@ func (env environment) apiAccess(command *cobra.Command) (apiAccess, error) {
 	if err != nil {
 		return apiAccess{}, err
 	}
-	path, err := env.credentialsPath()
-	if err != nil {
-		return apiAccess{}, err
+	envToken := strings.TrimSpace(os.Getenv(apiTokenEnv))
+	// The env token needs no stored credentials, so it works without a config directory.
+	path, pathErr := env.credentialsPath()
+	if pathErr != nil && envToken == "" {
+		return apiAccess{}, pathErr
 	}
 
 	userAgent := "stackradar-cli/" + buildinfo.Current().Version
 	access := apiAccess{
 		apiURL:   apiURL,
-		envToken: strings.TrimSpace(os.Getenv(apiTokenEnv)),
+		envToken: envToken,
+		storeErr: pathErr,
 		store:    auth.Store{Path: path},
 		oauth: auth.OAuthClient{
 			BaseURL:    apiURL,
@@ -118,14 +123,14 @@ func resolveAPIURL(command *cobra.Command) (string, error) {
 
 // normalizeAPIURL also keys stored credentials, so equal URLs must normalize
 // alike. Plain http is refused except on this machine, so tokens never cross a
-// network in clear text.
+// network in clear text. Errors never repeat the URL, which may hold a secret.
 func normalizeAPIURL(value string) (string, error) {
 	parsed, err := url.Parse(strings.TrimSpace(value))
 	if err != nil || parsed.Host == "" || parsed.Opaque != "" {
-		return "", fmt.Errorf("invalid API URL %q: use an address such as %s", value, defaultAPIURL)
+		return "", fmt.Errorf("invalid API URL: use an address such as %s", defaultAPIURL)
 	}
-	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return "", fmt.Errorf("invalid API URL %q: it must not hold credentials, a query or a fragment", value)
+	if parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+		return "", errors.New("invalid API URL: it must not hold credentials, a query or a fragment")
 	}
 
 	host := strings.ToLower(parsed.Host)
@@ -133,10 +138,10 @@ func normalizeAPIURL(value string) (string, error) {
 	case "https":
 	case "http":
 		if !isLoopback(parsed.Hostname()) {
-			return "", fmt.Errorf("refusing API URL %q: use https, since plain http is only allowed for this machine", value)
+			return "", fmt.Errorf("refusing API URL http://%s: use https, since plain http is only allowed for this machine", stripControl(host))
 		}
 	default:
-		return "", fmt.Errorf("invalid API URL %q: use https", value)
+		return "", errors.New("invalid API URL: use https")
 	}
 
 	return parsed.Scheme + "://" + host + strings.TrimRight(parsed.EscapedPath(), "/"), nil

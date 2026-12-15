@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -200,7 +201,7 @@ func (test *apiTest) storeSignIn(n int, expiresIn time.Duration) {
 	test.t.Helper()
 
 	test.fake.signIn(n)
-	if err := test.store.Put(test.fake.URL, auth.Credentials{AccessToken: accessToken(n), RefreshToken: refreshToken(n), ExpiresAt: time.Now().Add(expiresIn)}); err != nil {
+	if err := test.store.Put(context.Background(), test.fake.URL, auth.Credentials{AccessToken: accessToken(n), RefreshToken: refreshToken(n), ExpiresAt: time.Now().Add(expiresIn)}); err != nil {
 		test.t.Fatal(err)
 	}
 }
@@ -773,5 +774,91 @@ func waitUntil(t *testing.T, condition func() bool) {
 			t.Fatal("condition not met in time")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestAPIURLErrorsDoNotRepeatSecrets(t *testing.T) {
+	test := newAPITest(t)
+
+	for _, value := range []string{
+		"https://user:sekrit-pass@stackradar.com",
+		"https://stackradar.com/?token=sekrit-query",
+		"https://stackradar.com/#sekrit-fragment",
+		"http://sekrit-user:pw@stackradar.com",
+	} {
+		var stderr bytes.Buffer
+		command := newRootCommand(Streams{Out: io.Discard, Err: &stderr}, test.env)
+		command.SetArgs([]string{"orgs", "list", "--api-url", value})
+		err := command.Execute()
+		if err == nil {
+			t.Fatalf("expected %q to be refused", value)
+		}
+		if strings.Contains(err.Error()+stderr.String(), "sekrit") {
+			t.Fatalf("expected no secret in the error for %q, got %q", value, err.Error()+stderr.String())
+		}
+	}
+}
+
+func TestEnvTokenWorksWithoutAConfigDirectory(t *testing.T) {
+	test := newAPITest(t)
+	test.env.credentialsPath = func() (string, error) { return "", errors.New("neither $XDG_CONFIG_HOME nor $HOME are defined") }
+	test.fake.signIn(5)
+	test.fake.route("GET /api/v1/organizations", organizationsRoute)
+
+	if _, _, err := test.run("orgs", "list"); err == nil || !strings.Contains(err.Error(), "HOME") {
+		t.Fatalf("expected the config directory error without an env token, got %v", err)
+	}
+
+	t.Setenv(apiTokenEnv, accessToken(5))
+	stdout, _, err := test.run("orgs", "list")
+	if err != nil || !strings.Contains(stdout, "acme") {
+		t.Fatalf("expected the env token to work, got %q %v", stdout, err)
+	}
+	if stdout, _, err := test.run("auth", "token"); err != nil || stdout != accessToken(5)+"\n" {
+		t.Fatalf("expected auth token to print the env token, got %q %v", stdout, err)
+	}
+}
+
+func TestAPIRequestsDoNotFollowRedirects(t *testing.T) {
+	var elsewhere []string
+	other := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		elsewhere = append(elsewhere, request.Header.Get("Authorization")+request.FormValue("refresh_token"))
+		writeTestJSON(writer, http.StatusOK, `{"data":[],"meta":{"next_cursor":null}}`)
+	}))
+	defer other.Close()
+
+	test := newAPITest(t)
+	test.env.httpClient = defaultEnvironment().httpClient
+	test.storeSignIn(1, time.Hour)
+	test.fake.route("GET /api/v1/organizations", func(writer http.ResponseWriter, request *http.Request) {
+		http.Redirect(writer, request, other.URL+"/api/v1/organizations", http.StatusTemporaryRedirect)
+	})
+
+	_, _, err := test.run("orgs", "list")
+	if err == nil || !strings.Contains(err.Error(), "HTTP 307") {
+		t.Fatalf("expected the redirect to be refused, got %v", err)
+	}
+	if len(elsewhere) != 0 {
+		t.Fatalf("expected nothing to reach the other server, got %v", elsewhere)
+	}
+}
+
+func TestAuthLogoutWithStoredAndEnvTokens(t *testing.T) {
+	test := newAPITest(t)
+	test.storeSignIn(1, time.Hour)
+	t.Setenv(apiTokenEnv, "env-token")
+
+	stdout, stderr, err := test.run("auth", "logout")
+	if err != nil || !strings.HasPrefix(stdout, "Signed out of") {
+		t.Fatalf("expected the stored sign-in to be signed out, got %q %v", stdout, err)
+	}
+	if strings.Join(test.fake.logouts, ",") != "access-1" {
+		t.Fatalf("expected the stored token, not the env token, to be revoked, got %v", test.fake.logouts)
+	}
+	if !strings.Contains(stderr, "STACKRADAR_API_TOKEN is still set") {
+		t.Fatalf("expected a note about the env token, got %q", stderr)
+	}
+	if _, ok := test.stored(); ok {
+		t.Fatal("expected the credentials to be deleted")
 	}
 }

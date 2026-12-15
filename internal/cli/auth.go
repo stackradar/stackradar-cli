@@ -48,6 +48,9 @@ copy the address from the browser's address bar and paste it into the terminal.`
 			if err != nil {
 				return err
 			}
+			if access.storeErr != nil {
+				return access.storeErr
+			}
 			if access.envToken != "" {
 				_, _ = fmt.Fprintln(streams.Err, "Warning: STACKRADAR_API_TOKEN is set, and commands use it instead of this sign-in.")
 			}
@@ -66,7 +69,7 @@ copy the address from the browser's address bar and paste it into the terminal.`
 			if err != nil {
 				return err
 			}
-			if err := access.store.Put(access.apiURL, credentials); err != nil {
+			if err := access.store.Put(command.Context(), access.apiURL, credentials); err != nil {
 				return err
 			}
 
@@ -94,9 +97,11 @@ The credentials are deleted even when StackRadar cannot be reached.`,
 				return err
 			}
 
-			_, stored, err := access.store.Get(access.apiURL)
-			if err != nil {
-				return err
+			stored := false
+			if access.storeErr == nil {
+				if _, stored, err = access.store.Get(access.apiURL); err != nil {
+					return err
+				}
 			}
 			if !stored {
 				if access.envToken != "" {
@@ -112,7 +117,7 @@ The credentials are deleted even when StackRadar cannot be reached.`,
 				_, _ = fmt.Fprintf(streams.Err, "Warning: could not revoke the sign-in on StackRadar: %v\n", err)
 			}
 
-			if _, err := access.store.Delete(access.apiURL); err != nil {
+			if _, err := access.store.Delete(ctx, access.apiURL); err != nil {
 				return err
 			}
 			if access.envToken != "" {

@@ -16,10 +16,10 @@ func TestStoreKeepsCredentialsPerAPIURL(t *testing.T) {
 	if _, ok, err := store.Get("https://stackradar.com"); err != nil || ok {
 		t.Fatalf("expected no credentials before the first sign-in, got ok=%v err=%v", ok, err)
 	}
-	if err := store.Put("https://stackradar.com", production); err != nil {
+	if err := store.Put(t.Context(), "https://stackradar.com", production); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Put("http://127.0.0.1:8000", local); err != nil {
+	if err := store.Put(t.Context(), "http://127.0.0.1:8000", local); err != nil {
 		t.Fatal(err)
 	}
 
@@ -28,7 +28,7 @@ func TestStoreKeepsCredentialsPerAPIURL(t *testing.T) {
 		t.Fatalf("expected %+v, got %+v ok=%v err=%v", production, got, ok, err)
 	}
 
-	deleted, err := store.Delete("https://stackradar.com")
+	deleted, err := store.Delete(t.Context(), "https://stackradar.com")
 	if err != nil || !deleted {
 		t.Fatalf("expected the entry to be deleted, got %v %v", deleted, err)
 	}
@@ -43,8 +43,10 @@ func TestStoreKeepsCredentialsPerAPIURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].Name() != "credentials.json" {
-		t.Fatalf("expected only credentials.json, with no temporary file left, got %v", entries)
+	for _, entry := range entries {
+		if entry.Name() != "credentials.json" && entry.Name() != "credentials.json.lock" {
+			t.Fatalf("expected no temporary file to be left, got %v", entries)
+		}
 	}
 }
 
@@ -58,7 +60,7 @@ func TestStoreRestrictsTheFileAndFolderToTheOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := Store{Path: filepath.Join(dir, "credentials.json")}
-	if err := store.Put("https://stackradar.com", Credentials{AccessToken: "a", RefreshToken: "r"}); err != nil {
+	if err := store.Put(t.Context(), "https://stackradar.com", Credentials{AccessToken: "a", RefreshToken: "r"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -67,13 +69,18 @@ func TestStoreRestrictsTheFileAndFolderToTheOwner(t *testing.T) {
 }
 
 func TestStoreRefusesAMalformedFile(t *testing.T) {
-	store := Store{Path: filepath.Join(t.TempDir(), "credentials.json")}
-	if err := os.WriteFile(store.Path, []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	for _, content := range []string{"{", "null", "[]"} {
+		store := Store{Path: filepath.Join(t.TempDir(), "credentials.json")}
+		if err := os.WriteFile(store.Path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
 
-	if _, _, err := store.Get("https://stackradar.com"); err == nil {
-		t.Fatal("expected an error for a malformed file")
+		if _, _, err := store.Get("https://stackradar.com"); err == nil {
+			t.Fatalf("expected an error for %q", content)
+		}
+		if err := store.Put(t.Context(), "https://stackradar.com", Credentials{AccessToken: "a"}); err == nil {
+			t.Fatalf("expected Put to refuse %q rather than replace it", content)
+		}
 	}
 }
 

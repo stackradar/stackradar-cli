@@ -205,6 +205,9 @@ func readPastes(ctx context.Context, input io.Reader, state string, prompt io.Wr
 		deliver(result)
 		return
 	}
+	if err := scanner.Err(); err != nil && ctx.Err() == nil {
+		_, _ = fmt.Fprintln(prompt, "Could not read the pasted text; waiting for the browser to finish instead.")
+	}
 }
 
 var (

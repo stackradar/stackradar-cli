@@ -191,3 +191,15 @@ func TestMemberDecodesTheAPIFields(t *testing.T) {
 		t.Fatalf("unexpected member %+v", member)
 	}
 }
+
+func TestListRefusesAResponseWithoutData(t *testing.T) {
+	for _, body := range []string{`{}`, `null`, `{"data":null}`} {
+		client, _ := newTestClient(t, func(writer http.ResponseWriter, request *http.Request) {
+			_, _ = writer.Write([]byte(body))
+		})
+
+		if _, err := client.Organizations(t.Context()); err == nil {
+			t.Fatalf("expected %s to be refused", body)
+		}
+	}
+}

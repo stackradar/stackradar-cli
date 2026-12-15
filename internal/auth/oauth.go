@@ -153,8 +153,8 @@ func (client OAuthClient) requestToken(ctx context.Context, form url.Values) (Cr
 
 		return Credentials{}, &TokenError{
 			Status:      response.StatusCode,
-			Code:        payload.Error,
-			Description: payload.ErrorDescription,
+			Code:        sanitize(payload.Error),
+			Description: sanitize(payload.ErrorDescription),
 		}
 	}
 
@@ -168,6 +168,9 @@ func (client OAuthClient) requestToken(ctx context.Context, form url.Values) (Cr
 	}
 	if token.AccessToken == "" {
 		return Credentials{}, errors.New("token request: the response has no access token")
+	}
+	if token.ExpiresIn <= 0 {
+		return Credentials{}, errors.New("token request: the response has no expiry")
 	}
 
 	return Credentials{

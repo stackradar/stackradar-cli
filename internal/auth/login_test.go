@@ -474,3 +474,80 @@ func waitFor(t *testing.T, condition func() bool) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+func TestParsePaste(t *testing.T) {
+	const state = "state-1"
+	tests := []struct {
+		name  string
+		line  string
+		code  string
+		error string
+		fails bool
+	}{
+		{name: "address", line: "http://127.0.0.1:5/callback?code=c1&state=state-1", code: "c1"},
+		{name: "ipv6 address", line: "http://[::1]:5/callback?code=c1&state=state-1", code: "c1"},
+		{name: "query string", line: "?code=c1&state=state-1", code: "c1"},
+		{name: "bare code", line: "def502abc", code: "def502abc"},
+		{name: "escaped bare code", line: "def502%2Babc", code: "def502+abc"},
+		{name: "declined", line: "error=access_denied&state=state-1", error: "access_denied"},
+		{name: "declined without state", line: "error=access_denied", error: "access_denied"},
+		{name: "error beats code", line: "code=c1&error=server_error&state=state-1", error: "server_error"},
+		{name: "address without state", line: "http://127.0.0.1:5/callback?code=c1", fails: true},
+		{name: "query without state", line: "code=c1", fails: true},
+		{name: "another state", line: "code=c1&state=other", fails: true},
+		{name: "repeated state", line: "code=c1&state=other&state=state-1", fails: true},
+		{name: "declined with another state", line: "error=access_denied&state=other", fails: true},
+		{name: "remote host", line: "https://evil.example/callback?code=c1&state=state-1", fails: true},
+		{name: "another path", line: "http://127.0.0.1:5/other?code=c1&state=state-1", fails: true},
+		{name: "words", line: "not a code", fails: true},
+		{name: "control characters", line: "def502\x1babc", fails: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			result, err := parsePaste(test.line, state)
+			if test.fails {
+				if err == nil {
+					t.Fatalf("expected %q to be refused, got %+v", test.line, result)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("expected %q to be accepted, got %v", test.line, err)
+			}
+
+			var authErr *AuthorizationError
+			switch {
+			case test.error != "":
+				if !errors.As(result.err, &authErr) || authErr.Code != test.error {
+					t.Fatalf("expected error %q, got %+v", test.error, result)
+				}
+			case result.code != test.code || result.err != nil:
+				t.Fatalf("expected code %q, got %+v", test.code, result)
+			}
+		})
+	}
+}
+
+func TestTokenErrorsAreSanitized(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writeJSON(writer, http.StatusBadRequest, map[string]string{"error": "invalid_grant", "error_description": "bad\x1b]0;x\x07\x1b[2J"})
+	}))
+	defer server.Close()
+
+	_, err := OAuthClient{BaseURL: server.URL}.Refresh(t.Context(), "r")
+	if !IsInvalidGrant(err) || strings.ContainsAny(err.Error(), "\x1b\x07") {
+		t.Fatalf("expected a sanitized invalid_grant, got %q", err)
+	}
+}
+
+func TestTokenResponsesNeedAnExpiry(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writeJSON(writer, http.StatusOK, map[string]any{"access_token": "a", "refresh_token": "r"})
+	}))
+	defer server.Close()
+
+	if _, err := (OAuthClient{BaseURL: server.URL}).Refresh(t.Context(), "r"); err == nil || !strings.Contains(err.Error(), "expiry") {
+		t.Fatalf("expected a missing expiry to be refused, got %v", err)
+	}
+}

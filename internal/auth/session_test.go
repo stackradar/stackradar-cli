@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -39,7 +40,7 @@ func TestSessionUsesAValidTokenWithoutRefreshing(t *testing.T) {
 	server := newOAuthServer(t)
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	session := newTestSession(t, server, now)
-	if err := session.Store.Put(sessionAPIURL, Credentials{AccessToken: "access-1", RefreshToken: "refresh-1", ExpiresAt: now.Add(time.Hour)}); err != nil {
+	if err := session.Store.Put(t.Context(), sessionAPIURL, Credentials{AccessToken: "access-1", RefreshToken: "refresh-1", ExpiresAt: now.Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -57,7 +58,7 @@ func TestSessionRefreshesNearExpiryAndStoresTheRotatedToken(t *testing.T) {
 	server.refresh = rotatingRefresh(t, "refresh-1", "2")
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	session := newTestSession(t, server, now)
-	if err := session.Store.Put(sessionAPIURL, Credentials{AccessToken: "access-1", RefreshToken: "refresh-1", ExpiresAt: now.Add(30 * time.Second)}); err != nil {
+	if err := session.Store.Put(t.Context(), sessionAPIURL, Credentials{AccessToken: "access-1", RefreshToken: "refresh-1", ExpiresAt: now.Add(30 * time.Second)}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -83,42 +84,31 @@ func TestSessionUsesTheTokenAnotherProcessRefreshed(t *testing.T) {
 	server := newOAuthServer(t)
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	session := newTestSession(t, server, now)
-	if err := session.Store.Put(sessionAPIURL, Credentials{AccessToken: "access-1", RefreshToken: "refresh-1", ExpiresAt: now}); err != nil {
+	// Another process refreshed after this one read access-1.
+	if err := session.Store.Put(t.Context(), sessionAPIURL, Credentials{AccessToken: "access-2", RefreshToken: "refresh-2", ExpiresAt: now.Add(8 * time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
-	// Another process refreshes first: refresh-1 is spent and its successor stored.
-	server.refresh = func(url.Values) (int, any) {
-		if err := session.Store.Put(sessionAPIURL, Credentials{AccessToken: "access-2", RefreshToken: "refresh-2", ExpiresAt: now.Add(8 * time.Hour)}); err != nil {
-			t.Error(err)
-		}
-		return http.StatusBadRequest, map[string]string{"error": "invalid_grant"}
-	}
 
-	token, err := session.Token(t.Context(), time.Minute)
+	token, err := session.refresh(t.Context(), Credentials{AccessToken: "access-1", RefreshToken: "refresh-1", ExpiresAt: now}, time.Minute)
 	if err != nil || token != "access-2" {
 		t.Fatalf("expected the other process's access-2, got %q %v", token, err)
+	}
+	if server.lastForm() != nil {
+		t.Fatal("expected no refresh request")
 	}
 }
 
 func TestSessionRefreshesWithTheRefreshTokenAnotherProcessStored(t *testing.T) {
 	server := newOAuthServer(t)
+	server.refresh = rotatingRefresh(t, "refresh-2", "3")
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	session := newTestSession(t, server, now)
-	if err := session.Store.Put(sessionAPIURL, Credentials{AccessToken: "access-1", RefreshToken: "refresh-1", ExpiresAt: now}); err != nil {
+	// Stored by another process, with an access token already expired.
+	if err := session.Store.Put(t.Context(), sessionAPIURL, Credentials{AccessToken: "access-2", RefreshToken: "refresh-2", ExpiresAt: now}); err != nil {
 		t.Fatal(err)
 	}
-	server.refresh = func(form url.Values) (int, any) {
-		if form.Get("refresh_token") == "refresh-1" {
-			// Stored by another process, with an access token already expired.
-			if err := session.Store.Put(sessionAPIURL, Credentials{AccessToken: "access-2", RefreshToken: "refresh-2", ExpiresAt: now}); err != nil {
-				t.Error(err)
-			}
-			return http.StatusBadRequest, map[string]string{"error": "invalid_grant"}
-		}
-		return rotatingRefresh(t, "refresh-2", "3")(form)
-	}
 
-	token, err := session.Token(t.Context(), time.Minute)
+	token, err := session.refresh(t.Context(), Credentials{AccessToken: "access-1", RefreshToken: "refresh-1", ExpiresAt: now}, time.Minute)
 	if err != nil || token != "access-3" {
 		t.Fatalf("expected access-3, got %q %v", token, err)
 	}
@@ -127,12 +117,68 @@ func TestSessionRefreshesWithTheRefreshTokenAnotherProcessStored(t *testing.T) {
 	}
 }
 
+func TestSessionDoesNotRestoreASignInDeletedMeanwhile(t *testing.T) {
+	server := newOAuthServer(t)
+	server.refresh = rotatingRefresh(t, "refresh-1", "2")
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	session := newTestSession(t, server, now)
+
+	_, err := session.refresh(t.Context(), Credentials{AccessToken: "access-1", RefreshToken: "refresh-1", ExpiresAt: now}, time.Minute)
+	if !errors.Is(err, ErrNotSignedIn) {
+		t.Fatalf("expected ErrNotSignedIn, got %v", err)
+	}
+	if _, ok, _ := session.Store.Get(sessionAPIURL); ok {
+		t.Fatal("expected the sign-in to stay deleted")
+	}
+}
+
+func TestParallelRefreshesUseOneRefreshToken(t *testing.T) {
+	server := newOAuthServer(t)
+	var mu sync.Mutex
+	used := map[string]int{}
+	server.refresh = func(form url.Values) (int, any) {
+		mu.Lock()
+		defer mu.Unlock()
+		used[form.Get("refresh_token")]++
+		if form.Get("refresh_token") != "refresh-1" || used["refresh-1"] > 1 {
+			return http.StatusBadRequest, map[string]string{"error": "invalid_grant"}
+		}
+		time.Sleep(20 * time.Millisecond)
+		return http.StatusOK, map[string]any{"access_token": "access-2", "refresh_token": "refresh-2", "expires_in": 28800}
+	}
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	session := newTestSession(t, server, now)
+	if err := session.Store.Put(t.Context(), sessionAPIURL, Credentials{AccessToken: "access-1", RefreshToken: "refresh-1", ExpiresAt: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	tokens := make([]string, 5)
+	errs := make([]error, 5)
+	for index := range 5 {
+		wg.Go(func() {
+			// Each one reads the expired token before any refresh, as parallel processes would.
+			tokens[index], errs[index] = session.refresh(t.Context(), Credentials{AccessToken: "access-1", RefreshToken: "refresh-1", ExpiresAt: now}, time.Minute)
+		})
+	}
+	wg.Wait()
+
+	for index := range 5 {
+		if errs[index] != nil || tokens[index] != "access-2" {
+			t.Fatalf("expected every caller to get access-2, got %q %v", tokens[index], errs[index])
+		}
+	}
+	if used["refresh-1"] != 1 || len(used) != 1 {
+		t.Fatalf("expected a single refresh, got %v", used)
+	}
+}
+
 func TestSessionReportsAnExpiredSignIn(t *testing.T) {
 	server := newOAuthServer(t)
 	server.refresh = rotatingRefresh(t, "someone-else", "2")
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	session := newTestSession(t, server, now)
-	if err := session.Store.Put(sessionAPIURL, Credentials{AccessToken: "access-1", RefreshToken: "refresh-1", ExpiresAt: now}); err != nil {
+	if err := session.Store.Put(t.Context(), sessionAPIURL, Credentials{AccessToken: "access-1", RefreshToken: "refresh-1", ExpiresAt: now}); err != nil {
 		t.Fatal(err)
 	}
 
