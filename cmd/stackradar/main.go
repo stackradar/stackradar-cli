@@ -8,6 +8,7 @@ import (
 
 func main() {
 	command := cli.NewRootCommand(cli.Streams{
+		In:  os.Stdin,
 		Out: os.Stdout,
 		Err: os.Stderr,
 	})
