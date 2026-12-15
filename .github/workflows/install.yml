@@ -1,0 +1,218 @@
+name: Install Scripts
+
+on:
+  pull_request:
+    paths:
+      - install.sh
+      - install.ps1
+      - scripts/test-install.sh
+      - scripts/test-install.ps1
+      - .github/workflows/install.yml
+      - .goreleaser.yaml
+  push:
+    branches:
+      - main
+    paths:
+      - install.sh
+      - install.ps1
+      - scripts/test-install.sh
+      - scripts/test-install.ps1
+      - .github/workflows/install.yml
+      - .goreleaser.yaml
+  schedule:
+    - cron: "37 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # alpine:3.23
+  ALPINE_IMAGE: alpine@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
+
+jobs:
+  shellcheck:
+    name: Shellcheck
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run shellcheck
+        run: shellcheck install.sh scripts/test-install.sh
+
+  test-sh:
+    name: Test install.sh (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, macos-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test with sh
+        run: sh scripts/test-install.sh sh
+
+      - name: Test with bash
+        run: sh scripts/test-install.sh bash
+
+      - name: Test that install.ps1 refuses to run here
+        shell: pwsh
+        run: ./scripts/test-install.ps1
+
+  test-sh-alpine:
+    name: Test install.sh (Alpine)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test with BusyBox ash
+        run: docker run --rm -v "$PWD:/src:ro" -w /src "$ALPINE_IMAGE" sh scripts/test-install.sh
+
+  test-ps1:
+    name: Test install.ps1 (${{ matrix.shell }})
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Build the CLI for the fake release
+        shell: pwsh
+        run: go build -o "$env:RUNNER_TEMP\stackradar.exe" ./cmd/stackradar
+
+      - name: Test
+        shell: ${{ matrix.shell }}
+        run: ./scripts/test-install.ps1 -Binary "$env:RUNNER_TEMP\stackradar.exe"
+
+  install:
+    name: Install ${{ matrix.release }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, macos-latest]
+        release: [latest, v0.4.1]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install
+        env:
+          STACKRADAR_VERSION: ${{ matrix.release }}
+        run: cat install.sh | sh
+
+      - name: Check the installed version
+        env:
+          RELEASE: ${{ matrix.release }}
+        run: |
+          printed="$("$HOME/.local/bin/stackradar" version)"
+          echo "$printed"
+          if [ "$RELEASE" != "latest" ]; then
+            case "$printed" in
+              "stackradar ${RELEASE#v} "*) ;;
+              *) echo "expected stackradar ${RELEASE#v}" >&2; exit 1 ;;
+            esac
+          fi
+
+  install-windows:
+    name: Install ${{ matrix.release }} (Windows, ${{ matrix.shell }})
+    runs-on: windows-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
+        release: [latest, v0.4.1]
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install
+        env:
+          STACKRADAR_VERSION: ${{ matrix.release }}
+        run: Get-Content -Raw install.ps1 | iex
+
+      - name: Check the installed version
+        env:
+          RELEASE: ${{ matrix.release }}
+        run: |
+          $printed = & "$env:LOCALAPPDATA\Programs\stackradar\stackradar.exe" version
+          if ($LASTEXITCODE -ne 0) { throw "stackradar version failed" }
+          Write-Output $printed
+          if ($env:RELEASE -ne 'latest' -and -not "$printed".StartsWith("stackradar $($env:RELEASE.Substring(1)) ")) {
+            throw "expected stackradar $($env:RELEASE.Substring(1))"
+          }
+
+  install-alpine:
+    name: Install latest (Alpine, BusyBox wget)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install without curl
+        run: |
+          docker run --rm -v "$PWD/install.sh:/install.sh:ro" "$ALPINE_IMAGE" sh -c '
+            set -e
+            if command -v curl; then echo "curl is installed" >&2; exit 1; fi
+            cat /install.sh | sh
+            ~/.local/bin/stackradar version
+          '
+
+  install-cosign:
+    name: Install with cosign
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
+
+      - name: Install and verify the signature
+        shell: bash
+        run: |
+          cat install.sh | sh 2>&1 | tee "$RUNNER_TEMP/install.log"
+          grep -F "verified the signature of" "$RUNNER_TEMP/install.log"
