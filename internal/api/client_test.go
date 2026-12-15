@@ -25,7 +25,7 @@ func (tokens *fakeTokens) Token(context.Context) (string, error) {
 	return tokens.token, nil
 }
 
-func (tokens *fakeTokens) Refresh(context.Context) (string, error) {
+func (tokens *fakeTokens) Refresh(context.Context, string) (string, error) {
 	tokens.mu.Lock()
 	defer tokens.mu.Unlock()
 

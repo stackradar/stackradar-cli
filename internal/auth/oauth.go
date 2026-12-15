@@ -154,7 +154,7 @@ func (client OAuthClient) requestToken(ctx context.Context, form url.Values) (Cr
 		return Credentials{}, &TokenError{
 			Status:      response.StatusCode,
 			Code:        sanitize(payload.Error),
-			Description: sanitize(payload.ErrorDescription),
+			Description: redact(sanitize(payload.ErrorDescription), form),
 		}
 	}
 
@@ -178,6 +178,17 @@ func (client OAuthClient) requestToken(ctx context.Context, form url.Values) (Cr
 		RefreshToken: token.RefreshToken,
 		ExpiresAt:    client.now().Add(time.Duration(token.ExpiresIn) * time.Second).UTC(),
 	}, nil
+}
+
+// redact removes the secrets this request sent from text the server returned.
+func redact(text string, form url.Values) string {
+	for _, name := range []string{"code", "code_verifier", "refresh_token"} {
+		if secret := form.Get(name); secret != "" {
+			text = strings.ReplaceAll(text, secret, "[redacted]")
+		}
+	}
+
+	return text
 }
 
 func (client OAuthClient) httpClient() *http.Client {

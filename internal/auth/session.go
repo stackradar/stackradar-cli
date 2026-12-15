@@ -39,18 +39,11 @@ func (session Session) Token(ctx context.Context, minValidity time.Duration) (st
 	return session.refresh(ctx, credentials, minValidity)
 }
 
-// Refresh refreshes the stored credentials, as after the API refused their
-// access token, and returns the new access token.
-func (session Session) Refresh(ctx context.Context) (string, error) {
-	credentials, ok, err := session.Store.Get(session.APIURL)
-	if err != nil {
-		return "", err
-	}
-	if !ok {
-		return "", ErrNotSignedIn
-	}
-
-	return session.refresh(ctx, credentials, 0)
+// Refresh refreshes the stored credentials after the API refused their
+// access token rejected, and returns the new access token. When another
+// process has already replaced rejected, its token is used instead.
+func (session Session) Refresh(ctx context.Context, rejected string) (string, error) {
+	return session.refresh(ctx, Credentials{AccessToken: rejected}, 0)
 }
 
 func (session Session) refresh(ctx context.Context, credentials Credentials, minValidity time.Duration) (string, error) {

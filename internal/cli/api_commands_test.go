@@ -862,3 +862,39 @@ func TestAuthLogoutWithStoredAndEnvTokens(t *testing.T) {
 		t.Fatal("expected the credentials to be deleted")
 	}
 }
+
+func TestAuthLogoutKeepsASignInStoredMeanwhile(t *testing.T) {
+	test := newAPITest(t)
+	test.storeSignIn(1, time.Hour)
+	test.fake.route("POST /api/v1/auth/logout", func(writer http.ResponseWriter, request *http.Request) {
+		// Another terminal signs in while this logout waits for the server.
+		test.fake.signIn(7)
+		if err := test.store.Put(context.Background(), test.fake.URL, auth.Credentials{AccessToken: accessToken(7), RefreshToken: refreshToken(7), ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+			t.Error(err)
+		}
+		writer.WriteHeader(http.StatusNoContent)
+	})
+
+	_, stderr, err := test.run("auth", "logout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if credentials, ok := test.stored(); !ok || credentials.AccessToken != accessToken(7) {
+		t.Fatalf("expected the newer sign-in to be kept, got %+v", credentials)
+	}
+	if !strings.Contains(stderr, "A newer sign-in was stored") {
+		t.Fatalf("expected a note about the kept sign-in, got %q", stderr)
+	}
+}
+
+func TestAuthStatusWithoutARefreshToken(t *testing.T) {
+	test := newAPITest(t)
+	if err := test.store.Put(context.Background(), test.fake.URL, auth.Credentials{AccessToken: "a", ExpiresAt: time.Now().Add(-time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, _, err := test.run("auth", "status")
+	if err != nil || !strings.Contains(stdout, "(expired; run `stackradar auth login`)") {
+		t.Fatalf("expected status to ask for a new sign-in, got %q %v", stdout, err)
+	}
+}

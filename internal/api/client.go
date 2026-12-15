@@ -26,8 +26,8 @@ var ErrUnauthorized = errors.New("the API refused the access token")
 // TokenSource provides the access token sent with each request.
 type TokenSource interface {
 	Token(ctx context.Context) (string, error)
-	// Refresh returns a new access token after the API refused the last one.
-	Refresh(ctx context.Context) (string, error)
+	// Refresh returns a new access token after the API refused rejected.
+	Refresh(ctx context.Context, rejected string) (string, error)
 }
 
 // Client sends requests to the StackRadar API at BaseURL.
@@ -159,7 +159,7 @@ func (client Client) getJSON(ctx context.Context, target string, decoded any) er
 	if response.StatusCode == http.StatusUnauthorized {
 		closeBody(response)
 
-		token, err = client.Tokens.Refresh(ctx)
+		token, err = client.Tokens.Refresh(ctx, token)
 		if err != nil {
 			return err
 		}

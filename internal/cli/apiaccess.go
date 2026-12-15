@@ -138,7 +138,7 @@ func normalizeAPIURL(value string) (string, error) {
 	case "https":
 	case "http":
 		if !isLoopback(parsed.Hostname()) {
-			return "", fmt.Errorf("refusing API URL http://%s: use https, since plain http is only allowed for this machine", stripControl(host))
+			return "", errors.New("refusing a plain http API URL: use https, since plain http is only allowed for this machine")
 		}
 	default:
 		return "", errors.New("invalid API URL: use https")
@@ -171,12 +171,12 @@ func (source tokenSource) Token(ctx context.Context) (string, error) {
 	return token, source.access.signInError(err)
 }
 
-func (source tokenSource) Refresh(ctx context.Context) (string, error) {
+func (source tokenSource) Refresh(ctx context.Context, rejected string) (string, error) {
 	if source.access.envToken != "" {
 		return "", errors.New("the API refused the token in STACKRADAR_API_TOKEN; it may have expired or been revoked")
 	}
 
-	token, err := source.access.session.Refresh(ctx)
+	token, err := source.access.session.Refresh(ctx, rejected)
 
 	return token, source.access.signInError(err)
 }

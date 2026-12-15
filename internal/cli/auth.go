@@ -97,9 +97,10 @@ The credentials are deleted even when StackRadar cannot be reached.`,
 				return err
 			}
 
+			var original auth.Credentials
 			stored := false
 			if access.storeErr == nil {
-				if _, stored, err = access.store.Get(access.apiURL); err != nil {
+				if original, stored, err = access.store.Get(access.apiURL); err != nil {
 					return err
 				}
 			}
@@ -111,14 +112,25 @@ The credentials are deleted even when StackRadar cannot be reached.`,
 			}
 
 			ctx := command.Context()
+			revoked := ""
 			if token, err := access.session.Token(ctx, 0); err != nil {
 				_, _ = fmt.Fprintf(streams.Err, "Warning: could not revoke the sign-in on StackRadar: %v\n", access.signInError(err))
-			} else if err := access.client.Logout(ctx, token); err != nil {
-				_, _ = fmt.Fprintf(streams.Err, "Warning: could not revoke the sign-in on StackRadar: %v\n", err)
+			} else {
+				revoked = token
+				if err := access.client.Logout(ctx, token); err != nil {
+					_, _ = fmt.Fprintf(streams.Err, "Warning: could not revoke the sign-in on StackRadar: %v\n", err)
+				}
 			}
 
-			if _, err := access.store.Delete(ctx, access.apiURL); err != nil {
+			// A sign-in stored by another command meanwhile is not the one revoked, so it stays.
+			deleted, err := access.store.DeleteIf(ctx, access.apiURL, func(current auth.Credentials) bool {
+				return current == original || (revoked != "" && current.AccessToken == revoked)
+			})
+			if err != nil {
 				return err
+			}
+			if !deleted {
+				_, _ = fmt.Fprintln(streams.Err, "A newer sign-in was stored while signing out, so it was kept; run `stackradar auth logout` again to remove it.")
 			}
 			if access.envToken != "" {
 				_, _ = fmt.Fprintln(streams.Err, "STACKRADAR_API_TOKEN is still set; logout cannot remove it.")
@@ -164,8 +176,10 @@ does not contact StackRadar.`,
 			expiresAt := credentials.ExpiresAt.UTC().Format(time.RFC3339)
 			if remaining := credentials.ExpiresAt.Sub(env.now()); remaining > 0 {
 				lines = append(lines, fmt.Sprintf("expires_at: %s (in %s)", expiresAt, remaining.Round(time.Minute)))
-			} else {
+			} else if credentials.RefreshToken != "" {
 				lines = append(lines, fmt.Sprintf("expires_at: %s (expired; refreshed on next use)", expiresAt))
+			} else {
+				lines = append(lines, fmt.Sprintf("expires_at: %s (expired; run `stackradar auth login`)", expiresAt))
 			}
 
 			return writeLines(streams.Out, lines)

@@ -84,6 +84,28 @@ func (store Store) Delete(ctx context.Context, apiURL string) (bool, error) {
 	return true, store.save(entries)
 }
 
+// DeleteIf removes the credentials of apiURL when remove reports true for
+// them. It reports whether it removed them.
+func (store Store) DeleteIf(ctx context.Context, apiURL string, remove func(Credentials) bool) (bool, error) {
+	unlock, err := store.lock(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+
+	entries, err := store.load()
+	if err != nil {
+		return false, err
+	}
+	credentials, ok := entries[apiURL]
+	if !ok || !remove(credentials) {
+		return false, nil
+	}
+	delete(entries, apiURL)
+
+	return true, store.save(entries)
+}
+
 // put changes the file; the caller holds the lock.
 func (store Store) put(apiURL string, credentials Credentials) error {
 	entries, err := store.load()
@@ -205,9 +227,23 @@ func (store Store) save(entries map[string]Credentials) error {
 	if err := file.Close(); err != nil {
 		return fmt.Errorf("write credentials: %w", err)
 	}
-	if err := os.Rename(tempPath, store.Path); err != nil {
+	if err := renameWithRetry(tempPath, store.Path); err != nil {
 		return fmt.Errorf("write credentials: %w", err)
 	}
 
 	return nil
+}
+
+// renameWithRetry retries briefly because Windows refuses to replace a file
+// that another process is reading at that moment.
+func renameWithRetry(from string, to string) error {
+	var err error
+	for attempt := range 20 {
+		if err = os.Rename(from, to); err == nil {
+			return nil
+		}
+		time.Sleep(time.Duration(attempt+1) * 10 * time.Millisecond)
+	}
+
+	return err
 }

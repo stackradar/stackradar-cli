@@ -489,6 +489,8 @@ func TestParsePaste(t *testing.T) {
 		{name: "query string", line: "?code=c1&state=state-1", code: "c1"},
 		{name: "bare code", line: "def502abc", code: "def502abc"},
 		{name: "escaped bare code", line: "def502%2Babc", code: "def502+abc"},
+		{name: "bare code with a plus", line: "def502+abc", code: "def502+abc"},
+		{name: "bare code with padding", line: "ZGVmNTAy==", code: "ZGVmNTAy=="},
 		{name: "declined", line: "error=access_denied&state=state-1", error: "access_denied"},
 		{name: "declined without state", line: "error=access_denied", error: "access_denied"},
 		{name: "error beats code", line: "code=c1&error=server_error&state=state-1", error: "server_error"},
@@ -535,19 +537,67 @@ func TestTokenErrorsAreSanitized(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err := OAuthClient{BaseURL: server.URL}.Refresh(t.Context(), "r")
+	_, err := OAuthClient{BaseURL: server.URL}.Refresh(t.Context(), "def50200refresh")
 	if !IsInvalidGrant(err) || strings.ContainsAny(err.Error(), "\x1b\x07") {
 		t.Fatalf("expected a sanitized invalid_grant, got %q", err)
 	}
 }
 
-func TestTokenResponsesNeedAnExpiry(t *testing.T) {
+func TestTokenErrorsDoNotRepeatTheSubmittedSecrets(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		writeJSON(writer, http.StatusOK, map[string]any{"access_token": "a", "refresh_token": "r"})
+		_ = request.ParseForm()
+		writeJSON(writer, http.StatusBadRequest, map[string]string{"error": "invalid_grant", "error_description": "unknown token " + request.PostForm.Get("refresh_token")})
 	}))
 	defer server.Close()
 
-	if _, err := (OAuthClient{BaseURL: server.URL}).Refresh(t.Context(), "r"); err == nil || !strings.Contains(err.Error(), "expiry") {
-		t.Fatalf("expected a missing expiry to be refused, got %v", err)
+	_, err := OAuthClient{BaseURL: server.URL}.Refresh(t.Context(), "def50200sekrit")
+	if err == nil || strings.Contains(err.Error(), "sekrit") || !strings.Contains(err.Error(), "[redacted]") {
+		t.Fatalf("expected the refresh token to be redacted, got %v", err)
 	}
+}
+
+func TestTokenResponsesNeedAnExpiry(t *testing.T) {
+	for _, body := range []map[string]any{
+		{"access_token": "a", "refresh_token": "r"},
+		{"access_token": "a", "refresh_token": "r", "expires_in": 0},
+		{"access_token": "a", "refresh_token": "r", "expires_in": -5},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			writeJSON(writer, http.StatusOK, body)
+		}))
+
+		_, err := (OAuthClient{BaseURL: server.URL}).Refresh(t.Context(), "r")
+		server.Close()
+		if err == nil || !strings.Contains(err.Error(), "expiry") {
+			t.Fatalf("expected %v to be refused, got %v", body, err)
+		}
+	}
+}
+
+type failingReader struct {
+	data string
+	sent bool
+}
+
+func (reader *failingReader) Read(buffer []byte) (int, error) {
+	if !reader.sent {
+		reader.sent = true
+		return copy(buffer, reader.data), nil
+	}
+
+	return 0, errors.New("read failed")
+}
+
+func TestLoginIgnoresAPasteCutShortByAReadError(t *testing.T) {
+	server := newOAuthServer(t)
+	prompt := &syncBuffer{}
+	run := startLogin(t, server, &failingReader{data: "def5"}, prompt)
+
+	waitFor(t, func() bool { return strings.Contains(prompt.String(), "Could not read the pasted text") })
+	if server.lastForm() != nil {
+		t.Fatal("expected the cut-short paste not to be exchanged")
+	}
+
+	run.callback(t, url.Values{"code": {goodCode}, "state": {run.state}})
+	assertSignedIn(t, run.wait(t))
 }

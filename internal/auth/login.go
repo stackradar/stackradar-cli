@@ -183,32 +183,35 @@ func writeCallbackPage(writer http.ResponseWriter, status int, message string) {
 // readPastes reads lines until one holds a usable code or error, or input ends.
 // Input that ends, as when stdin is not a terminal, leaves the callback to finish.
 func readPastes(ctx context.Context, input io.Reader, state string, prompt io.Writer, deliver func(authorizationResult) bool) {
-	scanner := bufio.NewScanner(input)
-	scanner.Buffer(make([]byte, 0, 4096), 64*1024)
-	for scanner.Scan() {
+	reader := bufio.NewReaderSize(input, 4096)
+	for {
+		line, err := reader.ReadString('\n')
 		if ctx.Err() != nil {
 			return
 		}
-
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
+		// A line cut short by a read error could be part of a code, so it is not used.
+		if err != nil && !errors.Is(err, io.EOF) {
+			_, _ = fmt.Fprintln(prompt, "Could not read the pasted text; waiting for the browser to finish instead.")
+			return
 		}
-
-		result, err := parsePaste(line, state)
-		if err != nil {
-			message := err.Error()
+		if len(line) > maxPasteLength {
+			_, _ = fmt.Fprintln(prompt, "The pasted text is too long. Paste the full address from the browser, or wait for the browser to finish.")
+		} else if line = strings.TrimSpace(line); line != "" {
+			result, parseErr := parsePaste(line, state)
+			if parseErr == nil {
+				deliver(result)
+				return
+			}
+			message := parseErr.Error()
 			_, _ = fmt.Fprintf(prompt, "%s%s. Paste the full address from the browser, or wait for the browser to finish.\n", strings.ToUpper(message[:1]), message[1:])
-			continue
 		}
-
-		deliver(result)
-		return
-	}
-	if err := scanner.Err(); err != nil && ctx.Err() == nil {
-		_, _ = fmt.Fprintln(prompt, "Could not read the pasted text; waiting for the browser to finish instead.")
+		if err != nil {
+			return
+		}
 	}
 }
+
+const maxPasteLength = 64 * 1024
 
 var (
 	errPasteUnrecognized = errors.New("that is not a sign-in address or code")
@@ -229,7 +232,7 @@ func parsePaste(line string, state string) (authorizationResult, error) {
 			return authorizationResult{}, errPasteUnrecognized
 		}
 		query = parsed.Query()
-	case strings.Contains(line, "="):
+	case strings.HasPrefix(line, "?") || hasOAuthParameter(line):
 		parsed, err := url.ParseQuery(strings.TrimPrefix(line, "?"))
 		if err != nil {
 			return authorizationResult{}, errPasteUnrecognized
@@ -240,7 +243,8 @@ func parsePaste(line string, state string) (authorizationResult, error) {
 		if strings.ContainsFunc(line, unicode.IsSpace) || strings.ContainsAny(line, "/?&#") {
 			return authorizationResult{}, errPasteUnrecognized
 		}
-		if unescaped, err := url.QueryUnescape(line); err == nil {
+		// A code copied from an address may be percent-encoded; a literal + stays.
+		if unescaped, err := url.PathUnescape(line); err == nil {
 			line = unescaped
 		}
 
@@ -257,6 +261,19 @@ func parsePaste(line string, state string) (authorizationResult, error) {
 	}
 
 	return resultFromQuery(query), nil
+}
+
+// hasOAuthParameter reports whether line is a query string of a redirect,
+// rather than a code that happens to hold "=".
+func hasOAuthParameter(line string) bool {
+	for _, pair := range strings.Split(line, "&") {
+		name, _, found := strings.Cut(pair, "=")
+		if found && (name == "code" || name == "state" || name == "error") {
+			return true
+		}
+	}
+
+	return false
 }
 
 func resultFromQuery(query url.Values) authorizationResult {

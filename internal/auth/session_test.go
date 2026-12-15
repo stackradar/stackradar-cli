@@ -117,6 +117,29 @@ func TestSessionRefreshesWithTheRefreshTokenAnotherProcessStored(t *testing.T) {
 	}
 }
 
+func TestSessionRefreshAfterARefusalUsesATokenRefreshedMeanwhile(t *testing.T) {
+	server := newOAuthServer(t)
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	session := newTestSession(t, server, now)
+	// The API refused access-1, but another process has already replaced it.
+	if err := session.Store.Put(t.Context(), sessionAPIURL, Credentials{AccessToken: "access-2", RefreshToken: "refresh-2", ExpiresAt: now.Add(8 * time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+
+	token, err := session.Refresh(t.Context(), "access-1")
+	if err != nil || token != "access-2" {
+		t.Fatalf("expected access-2 without a refresh, got %q %v", token, err)
+	}
+	if server.lastForm() != nil {
+		t.Fatal("expected no refresh request")
+	}
+
+	server.refresh = rotatingRefresh(t, "refresh-2", "3")
+	if token, err := session.Refresh(t.Context(), "access-2"); err != nil || token != "access-3" {
+		t.Fatalf("expected a refusal of the stored token to refresh it, got %q %v", token, err)
+	}
+}
+
 func TestSessionDoesNotRestoreASignInDeletedMeanwhile(t *testing.T) {
 	server := newOAuthServer(t)
 	server.refresh = rotatingRefresh(t, "refresh-1", "2")
@@ -185,7 +208,7 @@ func TestSessionReportsAnExpiredSignIn(t *testing.T) {
 	if _, err := session.Token(t.Context(), time.Minute); !errors.Is(err, ErrSignInExpired) {
 		t.Fatalf("expected ErrSignInExpired, got %v", err)
 	}
-	if _, err := session.Refresh(t.Context()); !errors.Is(err, ErrSignInExpired) {
+	if _, err := session.Refresh(t.Context(), "access-1"); !errors.Is(err, ErrSignInExpired) {
 		t.Fatalf("expected ErrSignInExpired, got %v", err)
 	}
 }
