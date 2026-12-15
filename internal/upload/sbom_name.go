@@ -30,7 +30,7 @@ func SBOMStreamName(path string) string {
 
 func sbomStreamName(contents []byte) string {
 	var document jsonObject
-	if err := json.Unmarshal(contents, &document); err != nil {
+	if err := json.Unmarshal(bytes.TrimPrefix(contents, []byte("\uFEFF")), &document); err != nil {
 		return ""
 	}
 

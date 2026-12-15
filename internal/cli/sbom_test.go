@@ -330,6 +330,8 @@ func TestSBOMUploadCommandChecksBeforeAnyRequest(t *testing.T) {
 		{name: "artifact ID with STACKRADAR_TOKEN", args: []string{rocky, "--artifact-id", "sha256:abc"}, env: map[string]string{uploadTokenEnv: "t"}, want: ErrSBOMArtifactIDWithToken.Error()},
 		{name: "artifact ID with a token in a dry run", args: []string{rocky, "--artifact-id", "sha256:abc", "--dry-run"}, env: map[string]string{uploadTokenEnv: "t"}, want: ErrSBOMArtifactIDWithToken.Error()},
 		{name: "artifact ID over 255 characters", args: []string{rocky, "--artifact-id", strings.Repeat("a", 256)}, env: map[string]string{ingestKeyEnv: "k"}, want: "--artifact-id can be at most 255 characters"},
+		{name: "artifact ID over 255 multibyte characters", args: []string{rocky, "--artifact-id", strings.Repeat("é", 256)}, env: map[string]string{ingestKeyEnv: "k"}, want: "--artifact-id can be at most 255 characters"},
+		{name: "artifact ID with several files in a dry run", args: []string{sbom, rocky, "--stream", "web", "--artifact-id", "sha256:abc", "--dry-run"}, want: "--artifact-id works only with an Ingest Key upload of one file"},
 		{name: "artifact ID with a control character", args: []string{rocky, "--artifact-id", "build\n7"}, env: map[string]string{ingestKeyEnv: "k"}, want: "--artifact-id must not contain control characters"},
 		{name: "artifact ID that is not UTF-8", args: []string{rocky, "--artifact-id", "build\xff"}, env: map[string]string{ingestKeyEnv: "k"}, want: "--artifact-id must be valid UTF-8"},
 		{name: "old CycloneDX", args: []string{filepath.Join(root, "old.json"), "--stream", "web", "--token", "t"}, want: "is CycloneDX 1.3"},
@@ -493,6 +495,11 @@ func TestUsableSBOMStreamName(t *testing.T) {
 		"/tmp/build/sbom":        false,
 		"./dist":                 false,
 		"../dist":                false,
+		`c:\temp\build-123`:      false,
+		"c:/temp/build-123":      false,
+		`.\dist`:                 false,
+		`..\dist`:                false,
+		`\\server\share`:         false,
 		"web#1":                  false,
 		"web\napi":               false,
 		"web\x1b[31m":            false,
@@ -705,5 +712,70 @@ func TestSBOMUploadCommandDryRunShowsTheArtifactIDAndTheStreamNote(t *testing.T)
 		if strings.Contains(stdout+stderr, "secret") {
 			t.Fatal("expected no credential in the output")
 		}
+	}
+}
+
+func TestSBOMUploadCommandTakesA255CharacterArtifactID(t *testing.T) {
+	clearSBOMEnvironment(t)
+	t.Setenv(ingestKeyEnv, "sr_ingest_key")
+	path := filepath.Join(t.TempDir(), "web.spdx.json")
+	writeCLIFile(t, filepath.Dir(path), filepath.Base(path), cliSPDX23)
+	artifactID := strings.Repeat("é", 255)
+
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if got := request.FormValue("artifact_id"); got != artifactID {
+			t.Fatalf("artifact_id = %q", got)
+		}
+
+		writer.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(writer, `{"upload_id":"run-9"}`)
+	}))
+	defer server.Close()
+	t.Setenv(ingestURLEnv, server.URL)
+
+	if _, stderr, err := executeForTest(t, "sbom", "upload", path, "--stream", "web", "--artifact-id", artifactID); err != nil {
+		t.Fatalf("expected the upload to succeed, got %v (stderr %q)", err, stderr)
+	}
+}
+
+func TestSBOMUploadCommandNamesATokenUploadStreamFromTheSBOM(t *testing.T) {
+	clearSBOMEnvironment(t)
+	t.Setenv(uploadTokenEnv, "oidc-token")
+	path := filepath.Join(t.TempDir(), "rocky.cdx.json")
+	writeCLIFile(t, filepath.Dir(path), filepath.Base(path), cliRockyCycloneDX)
+
+	var serverURL string
+	var initialized map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/api/ingestions/sbom-uploads":
+			if err := json.NewDecoder(request.Body).Decode(&initialized); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+
+			writer.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(writer, `{"upload_id":"run-7","upload":{"method":"PUT","url":"`+serverURL+`/signed","headers":[],"expires_at":"2026-12-07T12:00:00Z"}}`)
+		case "/signed":
+			writer.WriteHeader(http.StatusAccepted)
+			_, _ = io.WriteString(writer, `{"upload_id":"run-7","status":"processing"}`)
+		default:
+			t.Fatalf("unexpected path %s", request.URL.Path)
+		}
+	}))
+	defer server.Close()
+	serverURL = server.URL
+
+	stdout, stderr, err := executeForTest(t, "sbom", "upload", path, "--api-url", server.URL)
+	if err != nil {
+		t.Fatalf("expected the upload to succeed, got %v (stderr %q)", err, stderr)
+	}
+	if initialized["stream"] != "rockylinux" {
+		t.Fatalf("initialize payload = %v", initialized)
+	}
+	if want := "SBOM uploaded:\n  upload_id: run-7\n  status: processing\n  stream: rockylinux\n  files: 1\n"; stdout != want {
+		t.Fatalf("stdout = %q, want %q", stdout, want)
+	}
+	if !strings.Contains(stderr, `Stream "rockylinux" comes from the SBOM's name`) || strings.Contains(stdout+stderr, "oidc-token") {
+		t.Fatalf("stderr = %q", stderr)
 	}
 }

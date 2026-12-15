@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -28,6 +29,9 @@ var (
 	// ErrSBOMArtifactIDWithToken is returned when --artifact-id is given with a token upload.
 	ErrSBOMArtifactIDWithToken = errors.New("--artifact-id works only with an Ingest Key; a GitHub Actions upload records the commit SHA as its artifact ID")
 )
+
+// windowsDrivePattern matches a path that starts with a drive, such as C:\ or c:/.
+var windowsDrivePattern = regexp.MustCompile(`^[a-zA-Z]:[\\/]`)
 
 // maxSBOMFieldLength is the most characters the server takes in a stream name or artifact ID.
 const maxSBOMFieldLength = 255
@@ -120,6 +124,10 @@ as an image digest or a build ID.`,
 			}
 			if credentialErr == nil && !credential.ingestKey && resolvedArtifactID != "" {
 				return ErrSBOMArtifactIDWithToken
+			}
+			// Only an Ingest Key upload takes an artifact ID, and it takes one file.
+			if resolvedArtifactID != "" && len(files) > 1 {
+				return fmt.Errorf("found %d SBOM files, but --artifact-id works only with an Ingest Key upload of one file", len(files))
 			}
 
 			if !command.Flags().Changed("ingest-url") {
@@ -257,6 +265,8 @@ func usableSBOMStreamName(name string) bool {
 	case name == "", name == ".", name == "..":
 		return false
 	case strings.HasPrefix(name, "/"), strings.HasPrefix(name, "./"), strings.HasPrefix(name, "../"):
+		return false
+	case strings.HasPrefix(name, `\`), strings.HasPrefix(name, `.\`), strings.HasPrefix(name, `..\`), windowsDrivePattern.MatchString(name):
 		return false
 	case strings.Contains(name, "#"), strings.ContainsFunc(name, unicode.IsControl):
 		return false

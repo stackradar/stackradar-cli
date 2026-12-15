@@ -97,6 +97,11 @@ func TestSBOMStreamName(t *testing.T) {
 			want:     "com.github.acme/web",
 		},
 		{
+			name:     "byte order mark",
+			document: "\uFEFF" + `{"bomFormat":"CycloneDX","specVersion":"1.6","metadata":{"component":{"type":"container","name":"rockylinux:9.2"}}}`,
+			want:     "rockylinux",
+		},
+		{
 			name:     "no name",
 			document: `{"bomFormat":"CycloneDX","specVersion":"1.6","components":[]}`,
 			want:     "",
