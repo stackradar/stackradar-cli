@@ -1,6 +1,7 @@
 # StackRadar CLI
 
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/stackradar/stackradar-cli/badge)](https://scorecard.dev/viewer/?uri=github.com/stackradar/stackradar-cli)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/13518/badge)](https://www.bestpractices.dev/projects/13518)
 
 `stackradar` collects dependency evidence from CI workspaces and uploads it to
 [StackRadar](https://stackradar.com/). It can also sign you in to StackRadar to
