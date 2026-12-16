@@ -17,34 +17,90 @@ OIDC when uploading, and then delegates to this CLI.
 
 ## Install
 
-Download the latest archive from
-[GitHub Releases](https://github.com/stackradar/stackradar-cli/releases).
+On macOS and Linux:
 
-The macOS archives require macOS 13 Ventura or later.
+```sh
+curl -fsSL https://stackradar.com/install | sh
+```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://stackradar.com/install.ps1 | iex
+```
+
+The script installs the latest release into `~/.local/bin`, or
+`%LOCALAPPDATA%\Programs\stackradar` on Windows, without admin rights. If that
+folder is not on your `PATH`, it prints the command that adds it. To update, run
+the install command again.
+
+The archive must match the release's SHA-256 checksum. When `cosign` is
+installed, the script also verifies the signature of the checksum file. If a
+check fails, nothing is installed.
+
+On macOS, the CLI requires macOS 13 Ventura or later.
+
+### Choose the Version or Folder
+
+Set `STACKRADAR_VERSION` to install a specific release, and
+`STACKRADAR_INSTALL_DIR` to install into another folder. On macOS and Linux,
+set them for `sh`, after the pipe:
+
+```sh
+curl -fsSL https://stackradar.com/install | STACKRADAR_VERSION=v0.4.1 STACKRADAR_INSTALL_DIR="$HOME/bin" sh
+```
+
+In PowerShell, set them first. They stay set until you close the window:
+
+```powershell
+$env:STACKRADAR_VERSION = 'v0.4.1'
+$env:STACKRADAR_INSTALL_DIR = "$HOME\bin"
+irm https://stackradar.com/install.ps1 | iex
+```
+
+### Read the Script First
 
 On macOS and Linux:
 
 ```sh
-REPO=stackradar/stackradar-cli
-TAG=v0.1.0
-VERSION="${TAG#v}"
-OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
-ARCH="$(uname -m)"
-
-case "$ARCH" in
-  x86_64) ARCH=amd64 ;;
-  arm64|aarch64) ARCH=arm64 ;;
-esac
-
-gh release download "$TAG" \
-  --repo "$REPO" \
-  --pattern "stackradar_${VERSION}_${OS}_${ARCH}.tar.gz"
-
-tar -xzf "stackradar_${VERSION}_${OS}_${ARCH}.tar.gz"
-./stackradar version
+curl -fsSL https://stackradar.com/install -o install.sh
+less install.sh
 ```
 
-Replace `TAG` with the release you want to install.
+Then run it:
+
+```sh
+sh install.sh
+```
+
+In PowerShell:
+
+```powershell
+irm https://stackradar.com/install.ps1 -OutFile install.ps1
+notepad install.ps1
+```
+
+Then run it:
+
+```powershell
+Get-Content -Raw install.ps1 | iex
+```
+
+### Download Manually
+
+Download the archive for your system from
+[GitHub Releases](https://github.com/stackradar/stackradar-cli/releases):
+
+- macOS: `stackradar_<version>_darwin_<arch>.tar.gz`
+- Linux: `stackradar_<version>_linux_<arch>.tar.gz`
+- Windows: `stackradar_<version>_windows_<arch>.zip`
+
+`<version>` is the release without the `v`, such as `0.4.1`, and `<arch>` is
+`amd64` or `arm64`. Extract the archive and move `stackradar` (`stackradar.exe`
+on Windows) to a folder on your `PATH`.
+
+To verify a release before you install from it, follow
+[Verify a Release](#verify-a-release) with `TAG` set to that release.
 
 ## Commands
 
