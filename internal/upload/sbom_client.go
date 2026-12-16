@@ -80,9 +80,11 @@ func UploadSBOMZip(options SBOMUploadOptions) (SBOMUploadResult, error) {
 
 // IngestKeySBOMUploadOptions configures an upload of one SBOM file authenticated with an Ingest Key.
 type IngestKeySBOMUploadOptions struct {
-	IngestURL     string
-	IngestKey     string
-	Stream        string
+	IngestURL string
+	IngestKey string
+	Stream    string
+	// ArtifactID names the build the SBOM describes, such as an image digest; empty sends none.
+	ArtifactID    string
 	File          SBOMFile
 	ClientName    string
 	ClientVersion string
@@ -97,6 +99,11 @@ func UploadSBOMWithIngestKey(options IngestKeySBOMUploadOptions) (SBOMUploadResu
 	writer := multipart.NewWriter(&body)
 	if err := writer.WriteField("stream", options.Stream); err != nil {
 		return SBOMUploadResult{}, err
+	}
+	if options.ArtifactID != "" {
+		if err := writer.WriteField("artifact_id", options.ArtifactID); err != nil {
+			return SBOMUploadResult{}, err
+		}
 	}
 	part, err := writer.CreateFormFile("sbom", filepath.Base(options.File.Path))
 	if err != nil {
@@ -128,12 +135,13 @@ func UploadSBOMWithIngestKey(options IngestKeySBOMUploadOptions) (SBOMUploadResu
 
 	var decoded struct {
 		UploadID string `json:"upload_id"`
+		URL      string `json:"url"`
 	}
 	if _, err := send(client, request, &decoded, "upload SBOM", http.StatusAccepted); err != nil {
 		return SBOMUploadResult{}, err
 	}
 
-	return SBOMUploadResult{UploadID: decoded.UploadID}, nil
+	return SBOMUploadResult{UploadID: decoded.UploadID, URL: decoded.URL}, nil
 }
 
 func httpClient(client *http.Client) *http.Client {

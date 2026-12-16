@@ -110,8 +110,14 @@ its top-level `.json` files and ignores the rest and any symbolic links; folders
 are not searched recursively. A file reached through more than one path is sent
 once. A file named directly must be an SBOM. Accepted formats are
 CycloneDX 1.4 or later and SPDX 2.2 or 2.3, as JSON. One upload takes at most 20
-files of up to 50 MiB each. The stream defaults to the repository name from
-`GITHUB_REPOSITORY`.
+files of up to 50 MiB each.
+
+The stream defaults to the repository name from `GITHUB_REPOSITORY`. Without
+it, a single file names the stream after the SBOM's root component: the
+CycloneDX `metadata.component` or the SPDX document name, lowercased, without a
+container image's tag or digest, so a scan of `rockylinux:9.2` goes into
+`rockylinux`. Pass `--stream` when that name changes between builds, such as an
+archive name with a version in it.
 
 In GitHub Actions, pass the workflow's OIDC token. All files are sent together
 as one upload, and their packages are combined into the stream:
@@ -127,9 +133,17 @@ a token and an Ingest Key are set, the token is used:
 STACKRADAR_INGEST_KEY=<ingest-key> stackradar sbom upload sbom.spdx.json --stream web
 ```
 
+With an Ingest Key, `--artifact-id` records which build the SBOM describes, such
+as an image digest or a build ID, and the CLI prints a link to the stream:
+
+```sh
+STACKRADAR_INGEST_KEY=<ingest-key> stackradar sbom upload rocky.cdx.json --artifact-id sha256:...
+```
+
 `STACKRADAR_INGEST_URL` or `--ingest-url` changes where Ingest Key uploads go.
-The CLI sends the stream name, the SBOM files and its own name and version. Use
-`--dry-run` to check the files and print what would be sent without sending it.
+The CLI sends the stream name, the SBOM files, the artifact ID when given, and
+its own name and version. Use `--dry-run` to check the files and print what
+would be sent without sending it.
 
 ## Sign In and Read Your Organizations
 
