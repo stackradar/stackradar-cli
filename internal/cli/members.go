@@ -82,7 +82,7 @@ func membersError(err error, slug string) error {
 	slug = stripControl(slug)
 	switch apiErr.Status {
 	case http.StatusNotFound:
-		return fmt.Errorf("organization %s not found, or the API is not enabled for it", slug)
+		return fmt.Errorf("organization %s not found", slug)
 	case http.StatusForbidden:
 		if apiErr.Message == "" {
 			return fmt.Errorf("not allowed to list the members of %s; only Owners can", slug)

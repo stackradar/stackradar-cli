@@ -721,7 +721,7 @@ func TestMembersListErrors(t *testing.T) {
 		message string
 	}{
 		{name: "forbidden", status: http.StatusForbidden, body: `{"message":"This action is unauthorized."}`, message: "not allowed to list the members of acme; only Owners can: This action is unauthorized."},
-		{name: "not found", status: http.StatusNotFound, body: `{"message":"Not Found"}`, message: "organization acme not found, or the API is not enabled for it"},
+		{name: "not found", status: http.StatusNotFound, body: `{"message":"Not Found"}`, message: "organization acme not found"},
 		{name: "rate limited", status: http.StatusTooManyRequests, header: map[string]string{"Retry-After": "17"}, body: `{"message":"Too Many Attempts."}`, message: "too many requests; retry after 17 seconds"},
 		{name: "other", status: http.StatusUnprocessableEntity, body: `{"message":"The cursor is invalid.","errors":{"cursor":["The cursor is invalid."]}}`, message: "the API answered HTTP 422: The cursor is invalid."},
 	}
