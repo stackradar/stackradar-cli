@@ -78,14 +78,13 @@ release:
 
 changelog:
   use: git
-  sort: asc
   format: "{{ .Message }}"
   filters:
     exclude:
       - "^Merge "
   groups:
     - title: Dependency updates
-      regexp: '^Update (?:dependency|module|Go modules|GitHub Actions|release tooling)\b'
+      regexp: '^Update (?:dependency|module|Go modules|GitHub Actions|release tooling)\b|^Update .* to v\d'
       order: 1
     - title: Changes
       order: 0
