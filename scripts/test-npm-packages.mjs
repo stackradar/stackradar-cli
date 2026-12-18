@@ -4,7 +4,7 @@
 // Usage: node scripts/test-npm-packages.mjs <tarball-dir> <version>
 
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -55,6 +55,24 @@ const platformPackage = `@stackradar/cli-${process.platform}-${process.arch}`;
   const unknown = run(project, 'npx', ['stackradar', 'no-such-command'], { allowFailure: true });
   check(unknown.status === 1, `an unknown command exited with ${unknown.status}, not 1`);
   check(unknown.stderr.includes('unknown command'), `an unknown command printed ${JSON.stringify(unknown.stderr)}`);
+
+  // Through node and not npx, so no shell splits the argument on Windows.
+  const launcher = path.join(project, 'node_modules', 'stackradar', 'bin', 'stackradar.js');
+  const spaced = run(project, process.execPath, [launcher, 'no such "command"'], { allowFailure: true, shell: false });
+  check(
+    spaced.stderr.includes('unknown command "no such \\"command\\""'),
+    `an argument with spaces and quotes reached the CLI as ${JSON.stringify(spaced.stderr)}`,
+  );
+
+  const installedJSON = path.join(project, 'node_modules', platformPackage, 'package.json');
+  const manifest = JSON.parse(readFileSync(installedJSON, 'utf8'));
+  writeFileSync(installedJSON, JSON.stringify({ ...manifest, version: '0.0.1' }));
+  const mismatch = run(project, process.execPath, [launcher, 'version'], { allowFailure: true, shell: false });
+  check(mismatch.status === 1, `with another version of ${platformPackage}, the CLI exited with ${mismatch.status}, not 1`);
+  check(
+    mismatch.stderr.includes(`needs ${platformPackage} ${version}, but found 0.0.1`),
+    `with another version of ${platformPackage}, the CLI printed ${JSON.stringify(mismatch.stderr)}`,
+  );
 }
 
 {
@@ -85,10 +103,10 @@ function newProject() {
   return project;
 }
 
-function run(cwd, command, args, { allowFailure = false } = {}) {
+// npm and npx are .cmd files on Windows, which Node runs only through a shell.
+function run(cwd, command, args, { allowFailure = false, shell = process.platform === 'win32' } = {}) {
   console.log(`$ ${command} ${args.join(' ')}`);
-  // npm and npx are .cmd files on Windows, which Node runs only through a shell.
-  const result = spawnSync(command, args, { cwd, encoding: 'utf8', shell: process.platform === 'win32' });
+  const result = spawnSync(command, args, { cwd, encoding: 'utf8', shell });
   process.stdout.write(result.stdout ?? '');
   process.stderr.write(result.stderr ?? '');
   if (result.error) {

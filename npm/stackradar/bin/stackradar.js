@@ -31,6 +31,16 @@ if (!supported.has(target)) {
   ]);
 }
 
+const expectedVersion = require('../package.json').version;
+const reinstall = [
+  'Install stackradar again with its optional dependencies, adding --global if you',
+  'installed it globally:',
+  '',
+  '  npm install --include=optional stackradar',
+  '',
+  'Other ways to install the CLI: https://github.com/stackradar/stackradar-cli#install',
+];
+
 let packageJSON;
 try {
   packageJSON = require.resolve(`${packageName}/package.json`);
@@ -39,11 +49,16 @@ try {
     `stackradar: the package ${packageName} is not installed.`,
     'npm installs it as an optional dependency of stackradar, so it is missing when',
     'optional dependencies were left out (--omit=optional or --no-optional).',
-    'Install stackradar again with them:',
-    '',
-    '  npm install --include=optional stackradar',
-    '',
-    'Other ways to install the CLI: https://github.com/stackradar/stackradar-cli#install',
+    ...reinstall,
+  ]);
+}
+
+// Node may find another copy higher up the folder tree, so only run the version this package depends on.
+const foundVersion = require(packageJSON).version;
+if (foundVersion !== expectedVersion) {
+  fail([
+    `stackradar: stackradar ${expectedVersion} needs ${packageName} ${expectedVersion}, but found ${foundVersion}.`,
+    ...reinstall,
   ]);
 }
 
@@ -53,19 +68,32 @@ const binary = path.join(
   process.platform === 'win32' ? 'stackradar.exe' : 'stackradar',
 );
 
-const result = childProcess.spawnSync(binary, process.argv.slice(2), {
+const child = childProcess.spawn(binary, process.argv.slice(2), {
   stdio: 'inherit',
   windowsHide: true,
 });
 
-if (result.error) {
-  fail([`stackradar: could not run ${binary}: ${result.error.message}`]);
+// Pass on the signals that stop a command, so the CLI stops too when only this process receives them.
+const forwarded = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+const forward = (signal) => {
+  child.kill(signal);
+};
+for (const signal of forwarded) {
+  process.on(signal, forward);
 }
 
-if (result.signal) {
-  process.kill(process.pid, result.signal);
-  // Node ignores some signals, such as SIGPIPE, so exit as a shell would if this one did not end us.
-  process.exit(128 + (os.constants.signals[result.signal] ?? 0));
-}
+child.on('error', (error) => {
+  fail([`stackradar: could not run ${binary}: ${error.message}`]);
+});
 
-process.exit(result.status ?? 1);
+child.on('exit', (code, signal) => {
+  for (const name of forwarded) {
+    process.removeListener(name, forward);
+  }
+  if (signal) {
+    process.kill(process.pid, signal);
+    // Node ignores some signals, such as SIGPIPE, so exit as a shell would if this one did not end us.
+    process.exit(128 + (os.constants.signals[signal] ?? 0));
+  }
+  process.exit(code ?? 1);
+});

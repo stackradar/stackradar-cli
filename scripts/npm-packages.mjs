@@ -22,7 +22,10 @@ export const platforms = [
   { goos: 'windows', goarch: 'arm64', os: 'win32', cpu: 'arm64' },
 ];
 
-const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/;
+const identifier = '(0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)';
+const versionPattern = new RegExp(
+  `^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(-${identifier}(\\.${identifier})*)?$`,
+);
 
 export function archiveName(version, platform) {
   const extension = platform.goos === 'windows' ? 'zip' : 'tar.gz';

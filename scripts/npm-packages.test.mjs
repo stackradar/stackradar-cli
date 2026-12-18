@@ -77,7 +77,17 @@ test('fails when an archive is missing', () => {
 
 test('refuses a version that is not semver', () => {
   const out = path.join(mkdtempSync(path.join(tmpdir(), 'npm-packages-out-')), 'npm');
-  assert.throws(() => buildPackages('v1.2.3', fakeDist(), out), /not a release version/);
+  for (const bad of ['v1.2.3', '1.2', '01.2.3', '1.2.3-01', '1.2.3-', '1.2.3+build']) {
+    assert.throws(() => buildPackages(bad, fakeDist(), out), /not a release version/, bad);
+  }
+});
+
+test('accepts prerelease versions', () => {
+  const out = path.join(mkdtempSync(path.join(tmpdir(), 'npm-packages-out-')), 'npm');
+  for (const good of ['0.0.0-next', '1.2.3-rc.1', '1.2.3-0', '1.2.3-0a']) {
+    const dist = mkdtempSync(path.join(tmpdir(), 'npm-packages-test-'));
+    assert.throws(() => buildPackages(good, dist, out), /missing archives/, good);
+  }
 });
 
 function storedZip(name, data) {

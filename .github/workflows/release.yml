@@ -321,6 +321,10 @@ jobs:
     timeout-minutes: 20
     # npm trusts this workflow and environment to publish, through OIDC: there is no npm token.
     environment: npm
+    # One release at a time, so a slower run never publishes over a newer one.
+    concurrency:
+      group: npm-publish
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
@@ -376,8 +380,21 @@ jobs:
           set -euo pipefail
 
           cd dist
-          grep -E '  stackradar_[^ ]+\.(tar\.gz|zip)$' "stackradar_${VERSION}_checksums.txt" > archives.sha256
-          test "$(wc -l < archives.sha256)" -eq 6
+          : > archives.sha256
+          for archive in \
+            "stackradar_${VERSION}_darwin_amd64.tar.gz" \
+            "stackradar_${VERSION}_darwin_arm64.tar.gz" \
+            "stackradar_${VERSION}_linux_amd64.tar.gz" \
+            "stackradar_${VERSION}_linux_arm64.tar.gz" \
+            "stackradar_${VERSION}_windows_amd64.zip" \
+            "stackradar_${VERSION}_windows_arm64.zip"; do
+            lines="$(awk -v name="$archive" '$2 == name' "stackradar_${VERSION}_checksums.txt")"
+            if [[ "$(grep -c . <<< "$lines")" -ne 1 ]]; then
+              echo "::error::The checksum file needs exactly one entry for ${archive}."
+              exit 1
+            fi
+            echo "$lines" >> archives.sha256
+          done
           shasum -a 256 -c archives.sha256
 
       - name: Build the npm packages
@@ -387,17 +404,32 @@ jobs:
         run: |
           set -euo pipefail
 
-          tag=latest
+          publish_args=(--provenance --access public)
+          # npm requires a dist-tag for prereleases, and picks latest for the rest.
           if [[ "$VERSION" == *-* ]]; then
-            tag=next
+            publish_args+=(--tag next)
           fi
 
+          mkdir -p dist/npm-tarballs
           # Platform packages first and stackradar last, so it never depends on a version npm does not have yet.
           for dir in dist/npm/cli-*/ dist/npm/stackradar/; do
-            name="$(node -p "require('./${dir}package.json').name")"
-            if npm view "${name}@${VERSION}" version > /dev/null 2>&1; then
-              echo "${name}@${VERSION} is already on npm."
+            pack="$(npm pack "$dir" --pack-destination dist/npm-tarballs --json)"
+            tarball="$(jq --raw-output '.[0].filename' <<< "$pack")"
+            integrity="$(jq --raw-output '.[0].integrity' <<< "$pack")"
+            name="$(jq --raw-output .name "${dir}package.json")"
+
+            # A re-run skips what an earlier run published, if npm holds the same tarball.
+            if published="$(npm view "${name}@${VERSION}" dist.integrity 2> npm-view.err)"; then
+              if [[ "$published" != "$integrity" ]]; then
+                echo "::error::${name}@${VERSION} is on npm with other contents than this release builds."
+                exit 1
+              fi
+              echo "${name}@${VERSION} is already on npm with the same contents."
               continue
+            elif ! grep -q E404 npm-view.err; then
+              cat npm-view.err >&2
+              exit 1
             fi
-            npm publish "$dir" --provenance --access public --tag "$tag"
+
+            npm publish "dist/npm-tarballs/${tarball}" "${publish_args[@]}"
           done
