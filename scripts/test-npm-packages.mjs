@@ -66,11 +66,11 @@ const platformPackage = `@stackradar/cli-${process.platform}-${process.arch}`;
 
   const installedJSON = path.join(project, 'node_modules', platformPackage, 'package.json');
   const manifest = JSON.parse(readFileSync(installedJSON, 'utf8'));
-  writeFileSync(installedJSON, JSON.stringify({ ...manifest, version: '0.0.1' }));
+  writeFileSync(installedJSON, JSON.stringify({ ...manifest, version: `${version}-other` }));
   const mismatch = run(project, process.execPath, [launcher, 'version'], { allowFailure: true, shell: false });
   check(mismatch.status === 1, `with another version of ${platformPackage}, the CLI exited with ${mismatch.status}, not 1`);
   check(
-    mismatch.stderr.includes(`needs ${platformPackage} ${version}, but found 0.0.1`),
+    mismatch.stderr.includes(`needs ${platformPackage} ${version}, but found ${version}-other`),
     `with another version of ${platformPackage}, the CLI printed ${JSON.stringify(mismatch.stderr)}`,
   );
 }

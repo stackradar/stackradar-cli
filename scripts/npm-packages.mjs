@@ -46,7 +46,10 @@ export function buildPackages(version, distDir, outDir) {
 
   const main = JSON.parse(readFileSync(path.join(root, 'npm/stackradar/package.json'), 'utf8'));
 
-  rmSync(outDir, { recursive: true, force: true });
+  // Remove only the folders this script writes, whatever outDir is.
+  for (const dir of [...platforms.map((platform) => `cli-${platform.os}-${platform.cpu}`), 'stackradar']) {
+    rmSync(path.join(outDir, dir), { recursive: true, force: true });
+  }
   const written = [];
 
   for (const platform of platforms) {
