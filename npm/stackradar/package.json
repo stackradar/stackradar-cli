@@ -1,0 +1,30 @@
+{
+  "name": "stackradar",
+  "version": "0.0.0",
+  "description": "The StackRadar command line client.",
+  "keywords": [
+    "stackradar",
+    "sbom",
+    "dependencies",
+    "cli"
+  ],
+  "homepage": "https://github.com/stackradar/stackradar-cli#readme",
+  "bugs": "https://github.com/stackradar/stackradar-cli/issues",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/stackradar/stackradar-cli.git",
+    "directory": "npm/stackradar"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "bin": {
+    "stackradar": "bin/stackradar.js"
+  },
+  "files": [
+    "bin/stackradar.js",
+    "NOTICE"
+  ],
+  "optionalDependencies": {}
+}
