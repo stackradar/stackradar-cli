@@ -34,6 +34,14 @@ The release workflow verifies the checksum signature, artifact checksums,
 GitHub artifact attestations, SLSA provenance, and a Linux archive smoke test
 before publishing.
 
+Once the GitHub release is published, the `npm` job publishes 7 npm packages
+with the release's version and npm provenance: the six platform packages
+`@stackradar/cli-<os>-<cpu>` first, then `stackradar`. It builds them from the
+release's archives after verifying the checksum signature and checksums, and
+publishes through npm trusted publishing from the `npm` environment, with no
+npm token. A package whose version is already on npm is skipped, so re-running
+the job after a failure publishes the rest.
+
 ## Failed Verification
 
 If verification fails, leave the release unpublished. Do not manually publish
