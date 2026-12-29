@@ -331,7 +331,8 @@ The release workflow publishes:
 
 After the GitHub release is published, the release workflow builds the npm
 packages from its archives, once the checksum signature and checksums are
-verified, and publishes them with npm provenance.
+verified, and stages them on npm with provenance. A maintainer approves them
+with 2FA before anyone can install them.
 
 Releases are created as drafts while GoReleaser uploads archives, checksums,
 signatures, and SBOMs. SLSA provenance is attached to the same draft release.

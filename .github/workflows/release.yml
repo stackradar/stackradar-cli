@@ -312,18 +312,17 @@ jobs:
             --field draft=false
 
   npm:
-    name: Publish to npm
+    name: Stage on npm
     if: github.repository == 'stackradar/stackradar-cli'
     needs:
       - release
       - publish
     runs-on: ubuntu-26.04
     timeout-minutes: 20
-    # npm trusts this workflow and environment to publish, through OIDC: there is no npm token.
+    # npm trusts this workflow and environment to stage, through OIDC: there is no npm token.
     environment: npm
-    # One release at a time, so a slower run never publishes over a newer one.
     concurrency:
-      group: npm-publish
+      group: npm-stage
       cancel-in-progress: false
     permissions:
       contents: read
@@ -349,7 +348,7 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
 
-      # Trusted publishing needs a newer npm than Node.js ships.
+      # Trusted publishing and npm stage need a newer npm than Node.js ships.
       - name: Install npm
         run: npm install --global npm@11.17.0
 
@@ -400,25 +399,28 @@ jobs:
       - name: Build the npm packages
         run: node scripts/npm-packages.mjs "$VERSION" dist dist/npm
 
-      - name: Publish the npm packages
+      # A maintainer approves each package with 2FA before anyone can install it.
+      - name: Stage the npm packages
         run: |
           set -euo pipefail
 
-          publish_args=(--provenance --access public)
+          stage_args=(--provenance --access public --json)
           # npm requires a dist-tag for prereleases, and picks latest for the rest.
           if [[ "$VERSION" == *-* ]]; then
-            publish_args+=(--tag next)
+            stage_args+=(--tag next)
           fi
 
           mkdir -p dist/npm-tarballs
-          # Platform packages first and @stackradar/cli last, so it never depends on a version npm does not have yet.
+          failed=()
+          echo "Approve in this order, so @stackradar/cli never depends on a version npm does not have yet:" >> "$GITHUB_STEP_SUMMARY"
+          echo >> "$GITHUB_STEP_SUMMARY"
           for dir in dist/npm/cli-*/ dist/npm/cli/; do
             pack="$(npm pack "$dir" --pack-destination dist/npm-tarballs --json)"
             tarball="$(jq --raw-output '.[0].filename' <<< "$pack")"
             integrity="$(jq --raw-output '.[0].integrity' <<< "$pack")"
             name="$(jq --raw-output .name "${dir}package.json")"
 
-            # A re-run skips what an earlier run published, if npm holds the same tarball.
+            # A re-run skips what is already approved, if npm holds the same tarball.
             if published="$(npm view "${name}@${VERSION}" dist.integrity 2> npm-view.err)"; then
               if [[ "$published" != "$integrity" ]]; then
                 echo "::error::${name}@${VERSION} is on npm with other contents than this release builds."
@@ -431,5 +433,16 @@ jobs:
               exit 1
             fi
 
-            npm publish "dist/npm-tarballs/${tarball}" "${publish_args[@]}"
+            # Carry on after a failure: npm refuses a version an earlier run staged, and the rest still need staging.
+            if ! npm stage publish "dist/npm-tarballs/${tarball}" "${stage_args[@]}" > staged.json; then
+              failed+=("${name}@${VERSION}")
+              continue
+            fi
+            stage_id="$(jq --raw-output --arg name "$name" '.[$name].stageId // "<stage-id>"' staged.json)"
+            echo "- \`npm stage approve ${stage_id}\` (${name}@${VERSION})" >> "$GITHUB_STEP_SUMMARY"
           done
+
+          if [[ "${#failed[@]}" -gt 0 ]]; then
+            echo "::error::Not staged: ${failed[*]}. Check npm stage list for versions an earlier run staged."
+            exit 1
+          fi
