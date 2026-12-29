@@ -33,10 +33,10 @@ if (!supported.has(target)) {
 
 const expectedVersion = require('../package.json').version;
 const reinstall = [
-  'Install stackradar again with its optional dependencies, adding --global if you',
+  'Install @stackradar/cli again with its optional dependencies, adding --global if you',
   'installed it globally:',
   '',
-  '  npm install --include=optional stackradar',
+  '  npm install --include=optional @stackradar/cli',
   '',
   'Other ways to install the CLI: https://github.com/stackradar/stackradar-cli#install',
 ];
@@ -47,7 +47,7 @@ try {
 } catch {
   fail([
     `stackradar: the package ${packageName} is not installed.`,
-    'npm installs it as an optional dependency of stackradar, so it is missing when',
+    'npm installs it as an optional dependency of @stackradar/cli, so it is missing when',
     'optional dependencies were left out (--omit=optional or --no-optional).',
     ...reinstall,
   ]);
@@ -57,7 +57,7 @@ try {
 const foundVersion = require(packageJSON).version;
 if (foundVersion !== expectedVersion) {
   fail([
-    `stackradar: stackradar ${expectedVersion} needs ${packageName} ${expectedVersion}, but found ${foundVersion}.`,
+    `stackradar: @stackradar/cli ${expectedVersion} needs ${packageName} ${expectedVersion}, but found ${foundVersion}.`,
     ...reinstall,
   ]);
 }

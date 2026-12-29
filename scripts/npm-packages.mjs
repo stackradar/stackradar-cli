@@ -3,7 +3,7 @@
 //
 // Usage: node scripts/npm-packages.mjs <version> <dist-dir> <out-dir>
 //
-// Writes <out-dir>/stackradar and one <out-dir>/cli-<os>-<cpu> per platform,
+// Writes <out-dir>/cli and one <out-dir>/cli-<os>-<cpu> per platform,
 // each ready for npm pack or npm publish.
 
 import { execFileSync } from 'node:child_process';
@@ -44,10 +44,10 @@ export function buildPackages(version, distDir, outDir) {
     throw new Error(`missing archives in ${distDir}: ${missing.join(', ')}`);
   }
 
-  const main = JSON.parse(readFileSync(path.join(root, 'npm/stackradar/package.json'), 'utf8'));
+  const main = JSON.parse(readFileSync(path.join(root, 'npm/cli/package.json'), 'utf8'));
 
   // Remove only the folders this script writes, whatever outDir is.
-  for (const dir of [...platforms.map((platform) => `cli-${platform.os}-${platform.cpu}`), 'stackradar']) {
+  for (const dir of [...platforms.map((platform) => `cli-${platform.os}-${platform.cpu}`), 'cli']) {
     rmSync(path.join(outDir, dir), { recursive: true, force: true });
   }
   const written = [];
@@ -69,7 +69,7 @@ export function buildPackages(version, distDir, outDir) {
     writeJSON(path.join(dir, 'package.json'), {
       name,
       version,
-      description: `The stackradar binary for ${platform.os} ${platform.cpu}. Install the stackradar package instead.`,
+      description: `The stackradar binary for ${platform.os} ${platform.cpu}. Install the @stackradar/cli package instead.`,
       homepage: main.homepage,
       bugs: main.bugs,
       license: main.license,
@@ -82,17 +82,17 @@ export function buildPackages(version, distDir, outDir) {
     writeFile(
       path.join(dir, 'README.md'),
       `# ${name}\n\nThe \`stackradar\` binary for ${platform.os} ${platform.cpu}. ` +
-        'Install the [`stackradar`](https://www.npmjs.com/package/stackradar) package, ' +
+        'Install the [`@stackradar/cli`](https://www.npmjs.com/package/@stackradar/cli) package, ' +
         'which uses this one when it matches your platform.\n',
     );
     copyLegalFiles(dir);
     written.push({ name, dir });
   }
 
-  const mainDir = path.join(outDir, 'stackradar');
+  const mainDir = path.join(outDir, 'cli');
   mkdirSync(path.join(mainDir, 'bin'), { recursive: true });
-  copyFile(path.join(root, 'npm/stackradar/bin/stackradar.js'), path.join(mainDir, 'bin/stackradar.js'), 0o755);
-  copyFile(path.join(root, 'npm/stackradar/README.md'), path.join(mainDir, 'README.md'));
+  copyFile(path.join(root, 'npm/cli/bin/stackradar.js'), path.join(mainDir, 'bin/stackradar.js'), 0o755);
+  copyFile(path.join(root, 'npm/cli/README.md'), path.join(mainDir, 'README.md'));
   copyLegalFiles(mainDir);
   writeJSON(path.join(mainDir, 'package.json'), {
     ...main,

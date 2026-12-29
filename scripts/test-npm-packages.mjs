@@ -16,9 +16,9 @@ if (!tarballDir || !version) {
 
 const dir = path.resolve(tarballDir);
 const tarballs = readdirSync(dir);
-const main = tarballs.find((file) => file === `stackradar-${version}.tgz`);
+const main = tarballs.find((file) => file === `stackradar-cli-${version}.tgz`);
 if (!main) {
-  fail(`stackradar-${version}.tgz is not in ${dir}`);
+  fail(`stackradar-cli-${version}.tgz is not in ${dir}`);
 }
 
 // Point every platform package at its tarball, so npm picks the one for this machine
@@ -40,24 +40,24 @@ const platformPackage = `@stackradar/cli-${process.platform}-${process.arch}`;
   const project = newProject();
   run(project, 'npm', ['install', '--no-audit', '--no-fund']);
 
-  const installed = readdirSync(path.join(project, 'node_modules', '@stackradar'));
+  const installed = readdirSync(path.join(project, 'node_modules', '@stackradar')).filter((name) => name !== 'cli');
   check(
     installed.length === 1 && `@stackradar/${installed[0]}` === platformPackage,
-    `expected only ${platformPackage} to be installed, found ${installed.join(', ')}`,
+    `expected ${platformPackage} to be the only platform package installed, found ${installed.join(', ')}`,
   );
 
-  const versionRun = run(project, 'npx', ['stackradar', 'version']);
+  const versionRun = run(project, 'npx', ['@stackradar/cli', 'version']);
   check(
     versionRun.stdout.startsWith(`stackradar ${version} `),
-    `npx stackradar version printed ${JSON.stringify(versionRun.stdout)}`,
+    `npx @stackradar/cli version printed ${JSON.stringify(versionRun.stdout)}`,
   );
 
-  const unknown = run(project, 'npx', ['stackradar', 'no-such-command'], { allowFailure: true });
+  const unknown = run(project, 'npx', ['@stackradar/cli', 'no-such-command'], { allowFailure: true });
   check(unknown.status === 1, `an unknown command exited with ${unknown.status}, not 1`);
   check(unknown.stderr.includes('unknown command'), `an unknown command printed ${JSON.stringify(unknown.stderr)}`);
 
   // Through node and not npx, so no shell splits the argument on Windows.
-  const launcher = path.join(project, 'node_modules', 'stackradar', 'bin', 'stackradar.js');
+  const launcher = path.join(project, 'node_modules', '@stackradar', 'cli', 'bin', 'stackradar.js');
   const spaced = run(project, process.execPath, [launcher, 'no such "command"'], { allowFailure: true, shell: false });
   check(
     spaced.stderr.includes('unknown command "no such \\"command\\""'),
@@ -79,11 +79,11 @@ const platformPackage = `@stackradar/cli-${process.platform}-${process.arch}`;
   const project = newProject();
   run(project, 'npm', ['install', '--omit=optional', '--no-audit', '--no-fund']);
 
-  const missing = run(project, 'npx', ['stackradar', 'version'], { allowFailure: true });
+  const missing = run(project, 'npx', ['@stackradar/cli', 'version'], { allowFailure: true });
   check(missing.status === 1, `without the platform package, the CLI exited with ${missing.status}, not 1`);
   check(
     missing.stderr.includes(`the package ${platformPackage} is not installed`) &&
-      missing.stderr.includes('npm install --include=optional stackradar'),
+      missing.stderr.includes('npm install --include=optional @stackradar/cli'),
     `without the platform package, the CLI printed ${JSON.stringify(missing.stderr)}`,
   );
 }
@@ -98,7 +98,7 @@ function newProject() {
   }
   writeFileSync(
     path.join(project, 'package.json'),
-    JSON.stringify({ private: true, dependencies: { stackradar: `file:./${main}` }, overrides }, null, 2),
+    JSON.stringify({ private: true, dependencies: { '@stackradar/cli': `file:./${main}` }, overrides }, null, 2),
   );
   return project;
 }

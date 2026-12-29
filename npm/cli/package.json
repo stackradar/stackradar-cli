@@ -1,5 +1,5 @@
 {
-  "name": "stackradar",
+  "name": "@stackradar/cli",
   "version": "0.0.0",
   "description": "The StackRadar command line client.",
   "keywords": [
@@ -14,7 +14,7 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/stackradar/stackradar-cli.git",
-    "directory": "npm/stackradar"
+    "directory": "npm/cli"
   },
   "engines": {
     "node": ">=18"

@@ -108,17 +108,19 @@ To verify a release before you install from it, follow
 With Node.js 18 or later, run the CLI without installing it:
 
 ```sh
-npx stackradar --help
+npx @stackradar/cli --help
 ```
 
 Or install it for your user:
 
 ```sh
-npm install --global stackradar
+npm install --global @stackradar/cli
 ```
 
+The installed command is `stackradar`.
+
 npm installs only the binary for your platform, from an optional dependency of
-the `stackradar` package. Installing with `--omit=optional` leaves it out.
+the `@stackradar/cli` package. Installing with `--omit=optional` leaves it out.
 
 ## Commands
 
@@ -387,7 +389,7 @@ slsa-verifier verify-artifact "${artifacts[@]}" \
 ```
 
 To verify the npm packages, run `npm audit signatures` in a project that
-installs `stackradar`. It checks the registry signatures and the provenance
+installs `@stackradar/cli`. It checks the registry signatures and the provenance
 attestations of every installed package.
 
 ## Development

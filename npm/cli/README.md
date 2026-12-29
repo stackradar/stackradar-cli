@@ -1,11 +1,13 @@
-# stackradar
+# @stackradar/cli
 
 The [StackRadar](https://stackradar.com/) command line client, packaged for npm.
 
 ```sh
-npx stackradar --help
-npm install --global stackradar
+npx @stackradar/cli --help
+npm install --global @stackradar/cli
 ```
+
+The installed command is `stackradar`.
 
 npm installs the binary for your platform only, from one of these packages:
 `@stackradar/cli-darwin-arm64`, `@stackradar/cli-darwin-x64`,

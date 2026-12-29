@@ -43,7 +43,7 @@ test('builds six platform packages and the main package', () => {
       '@stackradar/cli-linux-arm64',
       '@stackradar/cli-win32-x64',
       '@stackradar/cli-win32-arm64',
-      'stackradar',
+      '@stackradar/cli',
     ],
   );
 
@@ -61,12 +61,12 @@ test('builds six platform packages and the main package', () => {
   assert.deepEqual(windows.files, ['bin/stackradar.exe', 'NOTICE']);
   assert.equal(readFileSync(path.join(out, 'cli-win32-x64/bin/stackradar.exe'), 'utf8'), 'binary for windows amd64\n');
 
-  const main = JSON.parse(readFileSync(path.join(out, 'stackradar/package.json'), 'utf8'));
+  const main = JSON.parse(readFileSync(path.join(out, 'cli/package.json'), 'utf8'));
   assert.equal(main.version, version);
   assert.equal(main.bin.stackradar, 'bin/stackradar.js');
   assert.deepEqual(Object.values(main.optionalDependencies), Array(6).fill(version));
-  assert.ok(statSync(path.join(out, 'stackradar/LICENSE.md')).isFile());
-  assert.ok(statSync(path.join(out, 'stackradar/NOTICE')).isFile());
+  assert.ok(statSync(path.join(out, 'cli/LICENSE.md')).isFile());
+  assert.ok(statSync(path.join(out, 'cli/NOTICE')).isFile());
 });
 
 test('fails when an archive is missing', () => {

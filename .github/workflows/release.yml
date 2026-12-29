@@ -411,8 +411,8 @@ jobs:
           fi
 
           mkdir -p dist/npm-tarballs
-          # Platform packages first and stackradar last, so it never depends on a version npm does not have yet.
-          for dir in dist/npm/cli-*/ dist/npm/stackradar/; do
+          # Platform packages first and @stackradar/cli last, so it never depends on a version npm does not have yet.
+          for dir in dist/npm/cli-*/ dist/npm/cli/; do
             pack="$(npm pack "$dir" --pack-destination dist/npm-tarballs --json)"
             tarball="$(jq --raw-output '.[0].filename' <<< "$pack")"
             integrity="$(jq --raw-output '.[0].integrity' <<< "$pack")"
