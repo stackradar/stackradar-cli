@@ -34,6 +34,22 @@ The release workflow verifies the checksum signature, artifact checksums,
 GitHub artifact attestations, SLSA provenance, and a Linux archive smoke test
 before publishing.
 
+Once the GitHub release is published, the `npm` job stages 7 npm packages with
+the release's version and npm provenance: the six platform packages
+`@stackradar/cli-<os>-<cpu>` and `@stackradar/cli`. It builds them from the
+release's archives after verifying the checksum signature and checksums, and
+stages them through npm trusted publishing from the `npm` environment, with no
+npm token.
+
+Nobody can install a staged version until a maintainer approves it with 2FA, on
+npmjs.com or with the `npm stage approve` commands in the job summary. Approve
+the six platform packages first and `@stackradar/cli` last, because it depends
+on them.
+
+If the job fails, re-run it to stage the rest. It skips approved versions, but
+npm refuses a version that is still staged, so the job reports those as failed.
+Compare them with `npm stage list <package>`.
+
 ## Failed Verification
 
 If verification fails, leave the release unpublished. Do not manually publish

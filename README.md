@@ -103,6 +103,25 @@ on Windows) to a folder on your `PATH`.
 To verify a release before you install from it, follow
 [Verify a Release](#verify-a-release) with `TAG` set to that release.
 
+### Install with npm
+
+With Node.js 18 or later, run the CLI without installing it:
+
+```sh
+npx @stackradar/cli --help
+```
+
+Or install it for your user:
+
+```sh
+npm install --global @stackradar/cli
+```
+
+The installed command is `stackradar`.
+
+npm installs only the binary for your platform, from an optional dependency of
+the `@stackradar/cli` package. Installing with `--omit=optional` leaves it out.
+
 ## Commands
 
 ```sh
@@ -310,6 +329,11 @@ The release workflow publishes:
 - GitHub artifact attestations for every artifact listed in the checksum file
 - SLSA provenance for every archive and SBOM listed in the checksum file
 
+After the GitHub release is published, the release workflow builds the npm
+packages from its archives, once the checksum signature and checksums are
+verified, and stages them on npm with provenance. A maintainer approves them
+with 2FA before anyone can install them.
+
 Releases are created as drafts while GoReleaser uploads archives, checksums,
 signatures, and SBOMs. SLSA provenance is attached to the same draft release.
 The draft release is verified before publication: checksum signature, archive
@@ -365,6 +389,10 @@ slsa-verifier verify-artifact "${artifacts[@]}" \
   --source-tag "$TAG"
 ```
 
+To verify the npm packages, run `npm audit signatures` in a project that
+installs `@stackradar/cli`. It checks the registry signatures and the provenance
+attestations of every installed package.
+
 ## Development
 
 ```sh
@@ -385,6 +413,14 @@ Create a local GoReleaser snapshot:
 
 ```sh
 make snapshot
+```
+
+Build the npm packages from the snapshot and install them with npx (needs
+Node.js 18 or later):
+
+```sh
+make test-npm npm-packages
+node scripts/test-npm-packages.mjs dist/npm-tarballs 0.0.0-next
 ```
 
 Release process details are in [RELEASE.md](./RELEASE.md). Security reporting
